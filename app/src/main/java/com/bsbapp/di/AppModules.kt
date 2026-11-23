@@ -23,7 +23,7 @@ val appModule = module {
     single { UserDataRepository(get()) }
 
     viewModel { ReaderViewModel(get(), get(), get()) }
-    viewModel { PickerViewModel(get(), get()) }
+    viewModel { PickerViewModel(get(), get(), get()) }
     viewModel { SearchViewModel(get()) }
     viewModel { LibraryViewModel(get(), get()) }
 }

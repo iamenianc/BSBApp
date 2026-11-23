@@ -60,6 +60,10 @@ class LibraryViewModel(
         viewModelScope.launch { userRepo.moveRibbonTo(ribbon, bookId, chapter, verse) }
     }
 
+    fun renameRibbon(ribbon: RibbonEntity, newName: String) {
+        viewModelScope.launch { userRepo.renameRibbon(ribbon, newName) }
+    }
+
     fun addRibbon(name: String, colorKey: String, bookId: Int, chapter: Int, verse: Int) {
         viewModelScope.launch { userRepo.addRibbon(name, colorKey, bookId, chapter, verse) }
     }

@@ -22,8 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -37,7 +37,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -49,14 +48,16 @@ import androidx.compose.ui.unit.sp
 import com.bsbapp.data.prefs.CanonOrder
 import com.bsbapp.data.prefs.CopyFormat
 import com.bsbapp.data.prefs.FontChoice
+import com.bsbapp.data.prefs.ReaderPreferencesRepository
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingMode
 import com.bsbapp.data.prefs.ReadingTheme
 import com.bsbapp.data.repository.BibleRepository
 import com.bsbapp.data.repository.UserDataRepository
+import com.bsbapp.ui.reader.ArchivalSwitchRow
 import com.bsbapp.ui.reader.ReaderViewModel
+import com.bsbapp.ui.reader.ThemeSwatchChip
 import com.bsbapp.ui.theme.BsbFonts
-import com.bsbapp.ui.theme.BsbPalettes
 import com.bsbapp.ui.theme.EditorialIcons
 import com.bsbapp.ui.theme.LocalBsbPalette
 import kotlinx.coroutines.launch
@@ -77,22 +78,23 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val userRepo: UserDataRepository = koinInject()
     val bibleRepo: BibleRepository = koinInject()
+    val prefsRepo: ReaderPreferencesRepository = koinInject()
     val effectiveSp = settings.fontSizeSp * LocalDensity.current.fontScale
 
     var backupStatus by remember { mutableStateOf<String?>(null) }
 
-    // SAF launchers for Lossless JSON Backup/Restore & Markdown Export (Rule 21)
+    // SAF launchers for Lossless JSON Backup/Restore (user.db + ReaderSettings) & Markdown Export (Rule 21 + Fix 10)
     val exportJsonLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    val json = userRepo.exportLosslessJson()
+                    val json = userRepo.exportLosslessJson(prefsRepo)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(Charsets.UTF_8))
                     }
-                    backupStatus = "Exported lossless JSON archive."
+                    backupStatus = "Exported lossless JSON archive (annotations + preferences)."
                 }.onFailure {
                     backupStatus = "Export failed: ${it.message}"
                 }
@@ -108,7 +110,7 @@ fun SettingsScreen(
                 runCatching {
                     val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                         ?: error("Unable to read selected file")
-                    val result = userRepo.importLosslessJson(raw)
+                    val result = userRepo.importLosslessJson(raw, prefsRepo)
                     backupStatus = result.getOrElse { "Restore failed: ${it.message}" }
                 }.onFailure {
                     backupStatus = "Restore failed: ${it.message}"
@@ -171,50 +173,99 @@ fun SettingsScreen(
 
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .widthIn(max = 640.dp)
+                .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            // 1. Paper Palette (Rule 10)
+            // 1. Paper Palette (Rule 10 + Refinement 1 contrasting borders)
             SettingsSection("PAPER & CONTRAST", fontFamily) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ReadingTheme.entries.forEach { theme ->
-                        val p = BsbPalettes.forTheme(theme)
-                        val active = !settings.followSystemTheme && settings.theme == theme
-                        Row(
-                            modifier = Modifier
-                                .background(p.paper)
-                                .border(if (active) 2.dp else 1.dp, if (active) palette.accent else palette.hairline)
-                                .clickable { readerViewModel.updateTheme(theme) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.size(12.dp).clip(CircleShape).background(p.ink))
-                            BasicText(
-                                text = theme.label,
-                                style = TextStyle(
-                                    fontFamily = fontFamily,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = p.ink,
-                                ),
-                            )
-                        }
+                        ThemeSwatchChip(
+                            theme = theme,
+                            active = !settings.followSystemTheme && settings.theme == theme,
+                            fontFamily = fontFamily,
+                            onClick = { readerViewModel.updateTheme(theme) },
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 SettingToggleRow(
                     title = "Follow System Light / Dark Mode",
-                    subtitle = "Maps Android daylight & dark mode cleanly to Archival Cream / Soft Charcoal",
+                    subtitle = "Maps Android daylight & dark mode to your preferred paper palettes",
                     checked = settings.followSystemTheme,
                     fontFamily = fontFamily,
                     onToggle = { readerViewModel.updateFollowSystemTheme(it) },
                 )
+                if (settings.followSystemTheme) {
+                    Spacer(Modifier.height(8.dp))
+                    BasicText(
+                        text = "Daylight Palette",
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, color = palette.inkSecondary),
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ReadingTheme.entries.filter { !it.isDark }.forEach { lightOpt ->
+                            val active = settings.preferredLightTheme == lightOpt
+                            BasicText(
+                                text = lightOpt.label,
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = 12.sp,
+                                    color = if (active) palette.accent else palette.ink,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                modifier = Modifier
+                                    .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
+                                    .border(1.dp, if (active) palette.accent else palette.hairline)
+                                    .clickable {
+                                        readerViewModel.updatePreferredLightDarkThemes(lightOpt, settings.preferredDarkTheme)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    BasicText(
+                        text = "Night Palette",
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, color = palette.inkSecondary),
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ReadingTheme.entries.filter { it.isDark }.forEach { darkOpt ->
+                            val active = settings.preferredDarkTheme == darkOpt
+                            BasicText(
+                                text = darkOpt.label,
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = 12.sp,
+                                    color = if (active) palette.accent else palette.ink,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                modifier = Modifier
+                                    .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
+                                    .border(1.dp, if (active) palette.accent else palette.hairline)
+                                    .clickable {
+                                        readerViewModel.updatePreferredLightDarkThemes(settings.preferredLightTheme, darkOpt)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             // 2. Typeface & Measure (Rules 1, 2, 3, 4)
@@ -404,6 +455,13 @@ fun SettingsScreen(
                     onToggle = { readerViewModel.updateEInkMode(it) },
                 )
                 SettingToggleRow(
+                    title = "Volume Keys Turn Pages",
+                    subtitle = "Use hardware Volume Up / Down to turn pages or step smoothly by 85% screen height",
+                    checked = settings.volumeKeyPageTurn,
+                    fontFamily = fontFamily,
+                    onToggle = { readerViewModel.updateVolumeKeyPageTurn(it) },
+                )
+                SettingToggleRow(
                     title = "Keep Screen Gently Awake",
                     subtitle = "Stays lit while reading and yields to system idle timeout when paused",
                     checked = settings.keepScreenAwake,
@@ -587,42 +645,13 @@ private fun SettingToggleRow(
     fontFamily: androidx.compose.ui.text.font.FontFamily,
     onToggle: (Boolean) -> Unit,
 ) {
-    val palette = LocalBsbPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clickable { onToggle(!checked) }
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 14.dp)) {
-            BasicText(
-                text = title,
-                style = TextStyle(fontFamily = fontFamily, fontSize = 14.5.sp, color = palette.ink),
-            )
-            BasicText(
-                text = subtitle,
-                style = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 17.sp, color = palette.inkSecondary),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .width(42.dp)
-                .height(24.dp)
-                .background(if (checked) palette.accent else palette.surface)
-                .border(1.dp, if (checked) palette.accent else palette.hairline)
-                .padding(3.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(16.dp)
-                    .background(if (checked) palette.paper else palette.inkMuted)
-            )
-        }
-    }
+    ArchivalSwitchRow(
+        title = title,
+        subtitle = subtitle,
+        checked = checked,
+        fontFamily = fontFamily,
+        onToggle = onToggle,
+    )
 }
 
 @Composable

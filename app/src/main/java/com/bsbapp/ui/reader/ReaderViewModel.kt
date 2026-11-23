@@ -43,6 +43,7 @@ data class JumpReturnPoint(
 
 data class VersePeekCue(
     val bookName: String,
+    val bookShortName: String,
     val chapterNumber: Int,
     val verseNumber: Int,
     val blockId: Int,
@@ -51,12 +52,9 @@ data class VersePeekCue(
     val noteCount: Int,
 ) {
     val coordinateLabel: String get() = "$bookName $chapterNumber:$verseNumber"
+    val shortCoordinateLabel: String get() = "$bookShortName $chapterNumber:$verseNumber"
 }
 
-/**
- * Supports single-word/clause selection inside one block AND full multi-verse / multi-line
- * poetic selections (e.g. Psalm 23:1-2, John 3:16-17) across sibling BlockEntity rows.
- */
 data class ActiveWordSelection(
     val anchorBlockId: Int,
     val chapterNumber: Int,
@@ -100,6 +98,7 @@ data class NoteEditorState(
     val exactQuote: String,
     val suffixQuote: String,
     val body: String,
+    val existingNotesCountOnVerse: Int = 0,
 )
 
 data class ReaderUiState(
@@ -110,11 +109,13 @@ data class ReaderUiState(
     val currentChapter: Int = 1,
     val currentVerse: Int = 1,
     val currentBlockId: Int = 0,
+    val currentBlockScrollFraction: Float = 0f,
     val scrollRequestNonce: Long = 0L,
     val targetBlockIndex: Int = 0,
+    val targetScrollFraction: Float = 0f,
     val chromeVisible: Boolean = false,
     val versePeek: VersePeekCue? = null,
-    val arrivalHighlightVerse: Pair<Int, Int>? = null, // Gentle 2.4s pulse on jump target verse
+    val arrivalHighlightVerse: Pair<Int, Int>? = null,
     val backStack: List<JumpReturnPoint> = emptyList(),
     val ribbons: List<RibbonEntity> = emptyList(),
     val bookHighlights: List<HighlightEntity> = emptyList(),
@@ -123,13 +124,14 @@ data class ReaderUiState(
     val activeSelection: ActiveWordSelection? = null,
     val referenceSheet: ReferenceSheetState? = null,
     val noteEditor: NoteEditorState? = null,
+    val displaySheetVisible: Boolean = false,
     val transientMessage: String? = null,
 ) {
     val currentBook: BookEntity? get() = bookContent?.book
     val returnPoint: JumpReturnPoint? get() = backStack.lastOrNull()
     val headerReference: String
         get() {
-            val b = currentBook ?: return ""
+            val b = currentBook ?: return "${settings.lastRead.bookName} ${settings.lastRead.chapterNumber}"
             return "${b.name} $currentChapter"
         }
 }
@@ -160,10 +162,12 @@ class ReaderViewModel(
         }
         viewModelScope.launch {
             val initialSettings = prefsRepo.currentSettings()
-            val books = bibleRepo.getBooks(initialSettings.canonOrder)
-            _uiState.update { it.copy(settings = initialSettings, allBooks = books) }
+            _uiState.update { it.copy(settings = initialSettings) }
 
-            // Threshold-free direct launch straight to exact last-read line (Rule 13)
+            val books = bibleRepo.getBooks(initialSettings.canonOrder)
+            _uiState.update { it.copy(allBooks = books) }
+
+            // Direct launch straight to exact last-read block + proportional offset (Fixes 2 & 7)
             openPassageInternal(
                 bookId = initialSettings.lastRead.bookId,
                 chapterNumber = initialSettings.lastRead.chapterNumber,
@@ -171,6 +175,8 @@ class ReaderViewModel(
                 pushReturnPoint = false,
                 recordInHistory = false,
                 highlightArrival = false,
+                restoreBlockId = initialSettings.lastRead.blockId,
+                restoreScrollFraction = initialSettings.lastRead.blockScrollFraction,
             )
 
             prefsRepo.settingsFlow.collectLatest { updated ->
@@ -197,7 +203,6 @@ class ReaderViewModel(
                 recordInHistory = true,
                 highlightArrival = true,
             )
-            // Rule 7: Jumping directly to an omitted traditional verse lands on anchor verse & auto-opens its footnote
             if (resolved.autoOpenFootnoteId != null) {
                 openReferencesForVerse(
                     chapterNumber = resolved.chapterNumber,
@@ -245,6 +250,8 @@ class ReaderViewModel(
         pushReturnPoint: Boolean,
         recordInHistory: Boolean,
         highlightArrival: Boolean,
+        restoreBlockId: Int = 0,
+        restoreScrollFraction: Float = 0f,
     ) {
         val current = _uiState.value
         val newStack = if (pushReturnPoint && current.currentBook != null) {
@@ -266,8 +273,23 @@ class ReaderViewModel(
         val content = bibleRepo.getBookContent(bookId)
         val clampedChapter = chapterNumber.coerceIn(1, content.book.chapterCount)
         val clampedVerse = verseNumber.coerceAtLeast(1)
-        val targetIdx = content.firstBlockIndexFor(clampedChapter, clampedVerse)
-        val targetBlockId = content.blocks.getOrNull(targetIdx)?.id ?: 0
+
+        val restoredIdx = if (restoreBlockId > 0) {
+            content.blocks.indexOfFirst { it.id == restoreBlockId }.takeIf { it >= 0 }
+        } else null
+        val targetIdx = restoredIdx ?: content.firstBlockIndexFor(clampedChapter, clampedVerse)
+        val targetBlock = content.blocks.getOrNull(targetIdx)
+        val targetBlockId = targetBlock?.id ?: 0
+
+        // When jumping to a verse mid-way inside a long multi-verse prose block, compute its proportional offset!
+        val computedFraction = if (restoredIdx != null) {
+            restoreScrollFraction.coerceIn(0f, 0.95f)
+        } else if (targetBlock != null && clampedVerse > 1 && targetBlock.text.length > 180) {
+            val seg = content.segmentsByBlock[targetBlock.id]?.firstOrNull { it.verseNumber == clampedVerse }
+            if (seg != null && seg.startChar > 40) {
+                ((seg.startChar.toFloat() / targetBlock.text.length.toFloat()) - 0.08f).coerceIn(0f, 0.85f)
+            } else 0f
+        } else 0f
 
         if (current.bookContent?.book?.id != content.book.id) {
             observeAnnotationsForBook(content.book.id)
@@ -286,10 +308,13 @@ class ReaderViewModel(
                 currentChapter = clampedChapter,
                 currentVerse = clampedVerse,
                 currentBlockId = targetBlockId,
+                currentBlockScrollFraction = computedFraction,
                 targetBlockIndex = targetIdx,
+                targetScrollFraction = computedFraction,
                 scrollRequestNonce = it.scrollRequestNonce + 1L,
                 backStack = newStack,
                 chromeVisible = false,
+                displaySheetVisible = false,
                 activeSelection = null,
                 referenceSheet = null,
                 versePeek = arrivalPeek,
@@ -311,11 +336,14 @@ class ReaderViewModel(
         prefsRepo.saveLastRead(
             LastReadPosition(
                 bookId = content.book.id,
+                bookName = content.book.name,
                 chapterNumber = clampedChapter,
                 verseNumber = clampedVerse,
                 blockId = targetBlockId,
+                blockScrollFraction = computedFraction,
             )
         )
+        userRepo.recordBookProgress(content.book.id, clampedChapter, clampedVerse)
         if (recordInHistory) {
             userRepo.recordHistory(content.book.id, clampedChapter, clampedVerse)
         }
@@ -337,13 +365,21 @@ class ReaderViewModel(
         }
     }
 
-    fun onReadingPositionChanged(chapterNumber: Int, verseNumber: Int, blockId: Int, dissolveChrome: Boolean = true) {
+    fun onReadingPositionChanged(
+        chapterNumber: Int,
+        verseNumber: Int,
+        blockId: Int,
+        scrollFraction: Float = 0f,
+        dissolveChrome: Boolean = true,
+    ) {
         val book = _uiState.value.currentBook ?: return
+        val clampedFrac = scrollFraction.coerceIn(0f, 0.98f)
         _uiState.update { state ->
             state.copy(
                 currentChapter = chapterNumber,
                 currentVerse = verseNumber.coerceAtLeast(1),
                 currentBlockId = blockId,
+                currentBlockScrollFraction = clampedFrac,
                 chromeVisible = if (dissolveChrome) false else state.chromeVisible,
                 versePeek = if (dissolveChrome) null else state.versePeek,
             )
@@ -354,44 +390,57 @@ class ReaderViewModel(
             prefsRepo.saveLastRead(
                 LastReadPosition(
                     bookId = book.id,
+                    bookName = book.name,
                     chapterNumber = chapterNumber,
                     verseNumber = verseNumber.coerceAtLeast(1),
                     blockId = blockId,
+                    blockScrollFraction = clampedFrac,
                 )
             )
+            userRepo.recordBookProgress(book.id, chapterNumber, verseNumber.coerceAtLeast(1))
         }
     }
 
     fun toggleChrome() {
-        _uiState.update {
-            it.copy(
-                chromeVisible = !it.chromeVisible,
-                activeSelection = null,
-            )
-        }
+        _uiState.update { it.copy(chromeVisible = !it.chromeVisible, activeSelection = null, displaySheetVisible = false) }
     }
 
     fun showChrome() {
-        _uiState.update { it.copy(chromeVisible = true, activeSelection = null) }
+        _uiState.update { it.copy(chromeVisible = true, activeSelection = null, displaySheetVisible = false) }
     }
 
     fun dismissChrome() {
         _uiState.update { it.copy(chromeVisible = false) }
     }
 
-    /**
-     * Contemplative Single-Tap Verse Peek:
-     * - If navigation chrome is already open -> quietly dismisses chrome.
-     * - If VersePeekPill is ALREADY showing -> second tap summons full navigation chrome.
-     * - Otherwise (pure reading state) -> ONLY shows the quiet floating VersePeekPill
-     *   without slamming big top/bottom toolbars onto the screen!
-     */
+    fun openDisplaySheet() {
+        peekDismissJob?.cancel()
+        _uiState.update {
+            it.copy(
+                displaySheetVisible = true,
+                chromeVisible = false,
+                versePeek = null,
+                activeSelection = null,
+                referenceSheet = null,
+                noteEditor = null,
+            )
+        }
+    }
+
+    fun dismissDisplaySheet() {
+        _uiState.update { it.copy(displaySheetVisible = false) }
+    }
+
     fun onVerseTapped(block: BlockEntity, rawCharOffset: Int) {
         val content = _uiState.value.bookContent ?: return
         val state = _uiState.value
 
         if (state.activeSelection != null) {
             extendSelectionToTarget(block, rawCharOffset)
+            return
+        }
+        if (state.displaySheetVisible) {
+            _uiState.update { it.copy(displaySheetVisible = false) }
             return
         }
         if (state.chromeVisible) {
@@ -417,7 +466,7 @@ class ReaderViewModel(
         _uiState.update {
             it.copy(
                 versePeek = peek,
-                chromeVisible = alreadyPeeking, // First tap = quiet verse peek; second tap = summon full chrome
+                chromeVisible = alreadyPeeking,
                 currentChapter = block.chapterNumber,
                 currentVerse = verseNum,
                 currentBlockId = block.id,
@@ -434,6 +483,7 @@ class ReaderViewModel(
         }
         return VersePeekCue(
             bookName = content.book.name,
+            bookShortName = content.book.shortName,
             chapterNumber = chapterNumber,
             verseNumber = verseNumber,
             blockId = blockId,
@@ -456,15 +506,66 @@ class ReaderViewModel(
         _uiState.update { it.copy(versePeek = null) }
     }
 
-    fun openReferencesForBlock(block: BlockEntity) {
+    /**
+     * Fix 6: Tapping a line-aligned margin cue loads ALL footnotes & cross-references across
+     * the entire paragraph block (never hiding verse 7 behind verse 2!), while focusing the
+     * specific tapped verse's note when provided.
+     */
+    fun openReferencesForBlock(block: BlockEntity, tappedVerse: Int? = null) {
         val content = _uiState.value.bookContent ?: return
-        val blockFns = content.footnotesByBlock[block.id].orEmpty()
-        val blockXrefs = content.crossRefsByBlock[block.id].orEmpty()
-        val verseNum = blockFns.firstOrNull()?.verseNumber
-            ?: blockXrefs.firstOrNull()?.sourceVerse
-            ?: block.startVerse
-            ?: 1
-        openReferencesForVerse(block.chapterNumber, verseNum)
+        viewModelScope.launch {
+            val blockFns = content.footnotesByBlock[block.id].orEmpty()
+            val blockXrefs = content.crossRefsByBlock[block.id].orEmpty()
+
+            // If tappedVerse is inside a verse that also has footnotes on sibling poetic blocks, merge them cleanly
+            val mergedFns = buildList {
+                addAll(blockFns)
+                if (tappedVerse != null) {
+                    content.footnotesByVerse[block.chapterNumber to tappedVerse].orEmpty().forEach { fn ->
+                        if (none { it.id == fn.id }) add(fn)
+                    }
+                }
+            }.sortedWith(compareBy({ it.verseNumber }, { it.id }))
+
+            val mergedXrefs = buildList {
+                addAll(blockXrefs)
+                if (tappedVerse != null) {
+                    content.crossRefsByVerse[block.chapterNumber to tappedVerse].orEmpty().forEach { xr ->
+                        if (none { it.id == xr.id }) add(xr)
+                    }
+                }
+            }.sortedWith(compareBy({ it.sourceVerse }, { it.id }))
+
+            val focusId = tappedVerse?.let { tv -> mergedFns.firstOrNull { it.verseNumber == tv }?.id }
+            val sv = block.startVerse ?: tappedVerse ?: 1
+            val ev = block.endVerse ?: sv
+            val titleRange = if (tappedVerse != null && mergedFns.all { it.verseNumber == tappedVerse }) {
+                "${content.book.name} ${block.chapterNumber}:$tappedVerse"
+            } else if (ev > sv) {
+                "${content.book.name} ${block.chapterNumber}:$sv–$ev"
+            } else {
+                "${content.book.name} ${block.chapterNumber}:$sv"
+            }
+
+            val parsedFns = mergedFns.map { it to bibleRepo.parseFootnoteSpans(it) }
+            val previews = bibleRepo.getCrossRefPreviews(mergedXrefs, maxVerses = 20)
+
+            _uiState.update {
+                it.copy(
+                    referenceSheet = ReferenceSheetState(
+                        title = titleRange,
+                        chapterNumber = block.chapterNumber,
+                        verseNumber = tappedVerse ?: sv,
+                        footnotes = parsedFns,
+                        crossRefPreviews = previews,
+                        focusedFootnoteId = focusId,
+                        omittedVerseNotice = null,
+                    ),
+                    displaySheetVisible = false,
+                    versePeek = null,
+                )
+            }
+        }
     }
 
     fun openReferencesForVerse(
@@ -497,6 +598,7 @@ class ReaderViewModel(
                         focusedFootnoteId = focusedFootnoteId,
                         omittedVerseNotice = notice,
                     ),
+                    displaySheetVisible = false,
                     versePeek = null,
                 )
             }
@@ -508,7 +610,7 @@ class ReaderViewModel(
     }
 
     /**
-     * Rule 17: Start long-press word selection on a scripture block.
+     * Fix 3: Start word selection on long-press.
      */
     fun startWordSelection(block: BlockEntity, rawCharOffset: Int) {
         val content = _uiState.value.bookContent ?: return
@@ -553,15 +655,49 @@ class ReaderViewModel(
                     existingHighlightId = existingHl?.id,
                 ),
                 chromeVisible = false,
+                displaySheetVisible = false,
                 versePeek = null,
             )
         }
     }
 
     /**
-     * Extends an active selection to another word in the SAME block OR across sibling
-     * poetic lines / adjacent verses in the same chapter (supporting John 3:16-17, Psalm 23:1-2!).
+     * Fix 3: Real-time Long-Press + Drag phrase selection sweeping across words or verses under the thumb!
      */
+    fun updateDragSelection(block: BlockEntity, anchorRawChar: Int, currentRawChar: Int) {
+        val content = _uiState.value.bookContent ?: return
+        val segs = content.segmentsByBlock[block.id].orEmpty()
+        if (segs.isEmpty()) return
+
+        val lowRaw = minOf(anchorRawChar, currentRawChar).coerceIn(0, block.text.length)
+        val highRaw = maxOf(anchorRawChar, currentRawChar).coerceIn(lowRaw, block.text.length)
+
+        val startSeg = segs.firstOrNull { lowRaw in it.startChar..it.endChar }
+            ?: segs.minByOrNull { kotlin.math.abs(it.startChar - lowRaw) }
+            ?: return
+        val endSeg = segs.firstOrNull { highRaw in it.startChar..it.endChar }
+            ?: segs.minByOrNull { kotlin.math.abs(it.endChar - highRaw) }
+            ?: startSeg
+
+        if (startSeg.verseNumber == endSeg.verseNumber) {
+            val segText = block.text.substring(
+                startSeg.startChar.coerceIn(0, block.text.length),
+                startSeg.endChar.coerceIn(0, block.text.length),
+            )
+            val w1 = AnnotationAnchorResolver.findWordAtChar(segText, (lowRaw - startSeg.startChar).coerceIn(0, segText.length)) ?: return
+            val w2 = AnnotationAnchorResolver.findWordAtChar(segText, (highRaw - startSeg.startChar).coerceIn(0, segText.length)) ?: w1
+            updateSingleBlockWordBounds(startSeg, block.text, minOf(w1.wordIndex, w2.wordIndex), maxOf(w1.wordIndex, w2.wordIndex))
+        } else {
+            // Dragged across a verse boundary inside the same prose paragraph -> seamless multi-verse selection!
+            selectVerseRange(
+                content = content,
+                chapterNumber = block.chapterNumber,
+                startVerse = minOf(startSeg.verseNumber, endSeg.verseNumber),
+                endVerse = maxOf(startSeg.verseNumber, endSeg.verseNumber),
+            )
+        }
+    }
+
     fun extendSelectionToTarget(block: BlockEntity, rawCharOffset: Int) {
         val sel = _uiState.value.activeSelection ?: return
         val content = _uiState.value.bookContent ?: return
@@ -575,7 +711,6 @@ class ReaderViewModel(
             ?: segs.firstOrNull()
             ?: return
 
-        // Case 1: Same block & same single verse -> fine word-level range extension
         if (!sel.isMultiVerseOrWholeVerse && block.id == sel.anchorBlockId && tappedSeg.verseNumber == sel.startVerse) {
             val segText = block.text.substring(
                 tappedSeg.startChar.coerceIn(0, block.text.length),
@@ -590,24 +725,17 @@ class ReaderViewModel(
             return
         }
 
-        // Case 2: Sibling poetic block or another verse in the same chapter -> multi-block / multi-verse selection!
         val newStartV = minOf(sel.startVerse, tappedSeg.verseNumber)
         val newEndV = maxOf(sel.endVerse, tappedSeg.verseNumber)
         selectVerseRange(content, sel.chapterNumber, newStartV, newEndV)
     }
 
-    /**
-     * Selects the ENTIRE verse across ALL constituent poetic blocks (q1/q2), not just one line!
-     */
     fun expandSelectionWholeVerse() {
         val sel = _uiState.value.activeSelection ?: return
         val content = _uiState.value.bookContent ?: return
         selectVerseRange(content, sel.chapterNumber, sel.startVerse, sel.endVerse)
     }
 
-    /**
-     * Expand or shrink multi-verse passage selection (+1v / -1v) for clean quoting, highlighting, and sharing.
-     */
     fun nudgeSelectionVerseRange(deltaEnd: Int) {
         val sel = _uiState.value.activeSelection ?: return
         val content = _uiState.value.bookContent ?: return
@@ -697,6 +825,8 @@ class ReaderViewModel(
         _uiState.update { state ->
             state.copy(
                 activeSelection = state.activeSelection?.copy(
+                    startVerse = seg.verseNumber,
+                    endVerse = seg.verseNumber,
                     startWordIdx = anchor.startWordIdx,
                     endWordIdx = anchor.endWordIdx,
                     isMultiVerseOrWholeVerse = false,
@@ -748,16 +878,25 @@ class ReaderViewModel(
         }
     }
 
+    /**
+     * Fix 4: Matches ONLY an existing note with identical word bounds so selecting a different
+     * clause in the same verse creates a second distinct margin note instead of overwriting!
+     */
     fun openNoteEditorFromSelection() {
         val book = _uiState.value.currentBook ?: return
         val sel = _uiState.value.activeSelection ?: return
-        val existing = _uiState.value.bookNotes.firstOrNull {
-            it.chapterNumber == sel.chapterNumber && sel.startVerse in it.startVerse..it.endVerse
+        val notesOnVerse = _uiState.value.bookNotes.filter {
+            it.chapterNumber == sel.chapterNumber && it.startVerse == sel.startVerse
+        }
+        val exactMatch = notesOnVerse.firstOrNull {
+            it.endVerse == sel.endVerse &&
+                it.startWordIdx == sel.startWordIdx &&
+                it.endWordIdx == sel.endWordIdx
         }
         _uiState.update {
             it.copy(
                 noteEditor = NoteEditorState(
-                    existingNoteId = existing?.id ?: 0L,
+                    existingNoteId = exactMatch?.id ?: 0L,
                     bookId = book.id,
                     chapterNumber = sel.chapterNumber,
                     startVerse = sel.startVerse,
@@ -767,7 +906,8 @@ class ReaderViewModel(
                     prefixQuote = sel.prefixQuote,
                     exactQuote = sel.exactQuote.take(240),
                     suffixQuote = sel.suffixQuote,
-                    body = existing?.body.orEmpty(),
+                    body = exactMatch?.body.orEmpty(),
+                    existingNotesCountOnVerse = notesOnVerse.size,
                 ),
                 activeSelection = null,
             )
@@ -775,6 +915,9 @@ class ReaderViewModel(
     }
 
     fun openNoteEditorForExisting(note: NoteEntity) {
+        val countOnVerse = _uiState.value.bookNotes.count {
+            it.chapterNumber == note.chapterNumber && it.startVerse == note.startVerse
+        }
         _uiState.update {
             it.copy(
                 noteEditor = NoteEditorState(
@@ -789,15 +932,29 @@ class ReaderViewModel(
                     exactQuote = note.exactQuote,
                     suffixQuote = note.suffixQuote,
                     body = note.body,
+                    existingNotesCountOnVerse = countOnVerse,
                 )
             )
         }
     }
 
-    fun openNoteEditorForCurrentVerse() {
+    /**
+     * Fix 4: From VersePeekPill, edits the existing verse note if one exists (preventing
+     * accidental silent duplicates), OR creates a fresh additional note when [forceNew] is true.
+     */
+    fun openNoteEditorForCurrentVerse(forceNew: Boolean = false) {
         val content = _uiState.value.bookContent ?: return
         val ch = _uiState.value.versePeek?.chapterNumber ?: _uiState.value.currentChapter
         val v = _uiState.value.versePeek?.verseNumber ?: _uiState.value.currentVerse
+        val notesOnVerse = _uiState.value.bookNotes.filter {
+            it.chapterNumber == ch && v in it.startVerse..it.endVerse
+        }
+        val existing = if (!forceNew) notesOnVerse.firstOrNull() else null
+        if (existing != null) {
+            _uiState.update { it.copy(versePeek = null) }
+            openNoteEditorForExisting(existing)
+            return
+        }
         val vText = content.verseText(ch, v)
         val tokens = AnnotationAnchorResolver.tokenize(vText)
         val anchor = AnnotationAnchorResolver.buildAnchor(vText, 0, (tokens.lastIndex).coerceAtLeast(0))
@@ -815,16 +972,27 @@ class ReaderViewModel(
                     exactQuote = anchor.exactQuote.take(120),
                     suffixQuote = anchor.suffixQuote,
                     body = "",
+                    existingNotesCountOnVerse = notesOnVerse.size,
                 ),
                 versePeek = null,
             )
         }
     }
 
-    fun updateNoteEditorBody(newBody: String) {
-        _uiState.update { state ->
-            state.copy(noteEditor = state.noteEditor?.copy(body = newBody))
+    fun startFreshNoteInActiveEditor() {
+        val cur = _uiState.value.noteEditor ?: return
+        _uiState.update {
+            it.copy(
+                noteEditor = cur.copy(
+                    existingNoteId = 0L,
+                    body = "",
+                )
+            )
         }
+    }
+
+    fun updateNoteEditorBody(newBody: String) {
+        _uiState.update { state -> state.copy(noteEditor = state.noteEditor?.copy(body = newBody)) }
     }
 
     fun saveActiveNote() {
@@ -872,11 +1040,7 @@ class ReaderViewModel(
 
     fun toggleMarginNoteExpanded(noteId: Long) {
         _uiState.update { state ->
-            val next = if (noteId in state.expandedNoteIds) {
-                state.expandedNoteIds - noteId
-            } else {
-                state.expandedNoteIds + noteId
-            }
+            val next = if (noteId in state.expandedNoteIds) state.expandedNoteIds - noteId else state.expandedNoteIds + noteId
             state.copy(expandedNoteIds = next)
         }
     }
@@ -919,9 +1083,6 @@ class ReaderViewModel(
         )
     }
 
-    /**
-     * One-tap physical-book Ribbon drop right from the VersePeekPill without leaving Scripture!
-     */
     fun dropRibbonAtVerse(ribbon: RibbonEntity, chapter: Int, verse: Int, blockId: Int) {
         val book = _uiState.value.currentBook ?: return
         viewModelScope.launch {
@@ -934,6 +1095,8 @@ class ReaderViewModel(
     // Settings mutations
     fun updateTheme(theme: ReadingTheme) = viewModelScope.launch { prefsRepo.updateTheme(theme) }
     fun updateFollowSystemTheme(enabled: Boolean) = viewModelScope.launch { prefsRepo.setFollowSystemTheme(enabled) }
+    fun updatePreferredLightDarkThemes(light: ReadingTheme, dark: ReadingTheme) =
+        viewModelScope.launch { prefsRepo.setPreferredLightDarkThemes(light, dark) }
     fun updateFontChoice(choice: FontChoice) = viewModelScope.launch { prefsRepo.updateFontChoice(choice) }
     fun updateFontSize(sizeSp: Float) = viewModelScope.launch { prefsRepo.updateFontSize(sizeSp) }
     fun updateLineHeight(multiplier: Float) = viewModelScope.launch { prefsRepo.updateLineHeight(multiplier) }
@@ -944,6 +1107,7 @@ class ReaderViewModel(
     fun updateShowVerseNumbers(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateShowVerseNumbers(enabled) }
     fun updateShowSectionHeadings(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateShowSectionHeadings(enabled) }
     fun updateEInkMode(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateEInkMode(enabled) }
+    fun updateVolumeKeyPageTurn(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateVolumeKeyPageTurn(enabled) }
     fun updateCanonOrder(order: CanonOrder) = viewModelScope.launch { prefsRepo.updateCanonOrder(order) }
     fun updateCopyFormat(format: CopyFormat) = viewModelScope.launch { prefsRepo.updateCopyFormat(format) }
     fun updateKeepScreenAwake(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateKeepScreenAwake(enabled) }

@@ -19,7 +19,10 @@ data class PickerRoute(
 ) : AppRoute
 
 @Serializable
-data object SearchRoute : AppRoute
+data class SearchRoute(
+    val currentBookId: Int = 0,
+    val currentBookName: String = "",
+) : AppRoute
 
 @Serializable
 data class LibraryRoute(

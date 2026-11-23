@@ -57,8 +57,21 @@ class SearchViewModel(
         scheduleSearch(immediate = true)
     }
 
+    fun toggleCurrentBookFilter(bookId: Int) {
+        if (bookId <= 0) return
+        _uiState.update { state ->
+            val next = if (state.selectedBookId == bookId) null else bookId
+            state.copy(
+                selectedBookId = next,
+                scope = if (next != null) SearchScopeFilter.ALL else state.scope,
+                selectedGenre = if (next != null) null else state.selectedGenre,
+            )
+        }
+        scheduleSearch(immediate = true)
+    }
+
     fun setGenre(genre: String?) {
-        _uiState.update { it.copy(selectedGenre = if (it.selectedGenre == genre) null else genre) }
+        _uiState.update { it.copy(selectedGenre = if (it.selectedGenre == genre) null else genre, selectedBookId = null) }
         scheduleSearch(immediate = true)
     }
 

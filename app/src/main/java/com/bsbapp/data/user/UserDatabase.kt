@@ -4,7 +4,10 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 
 @Database(
     entities = [
@@ -13,8 +16,9 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
         NoteEntity::class,
         BookmarkEntity::class,
         ReadingHistoryEntity::class,
+        BookProgressEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -22,6 +26,21 @@ abstract class UserDatabase : RoomDatabase() {
 
     companion object {
         private const val DB_NAME = "user.db"
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book_progress` (
+                        `book_id` INTEGER NOT NULL,
+                        `verse_id` INTEGER NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`book_id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun create(context: Context): UserDatabase {
             val dbFile = context.getDatabasePath(DB_NAME)
@@ -31,6 +50,7 @@ abstract class UserDatabase : RoomDatabase() {
                 name = dbFile.absolutePath,
             )
                 .setDriver(BundledSQLiteDriver())
+                .addMigrations(MIGRATION_1_2)
                 .build()
         }
     }

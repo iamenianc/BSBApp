@@ -1,6 +1,9 @@
 package com.bsbapp.data.repository
 
 import com.bsbapp.data.bible.VerseId
+import com.bsbapp.data.prefs.ReaderPreferencesRepository
+import com.bsbapp.data.prefs.ReaderSettingsSnapshot
+import com.bsbapp.data.user.BookProgressEntity
 import com.bsbapp.data.user.BookmarkEntity
 import com.bsbapp.data.user.HighlightEntity
 import com.bsbapp.data.user.NoteEntity
@@ -19,7 +22,7 @@ import java.util.Locale
 
 @Serializable
 data class BsbBackupArchive(
-    val formatVersion: Int = 1,
+    val formatVersion: Int = 2,
     val appVersion: String = "1.0.0",
     val exportedAtMillis: Long,
     val ribbons: List<RibbonEntity>,
@@ -27,6 +30,8 @@ data class BsbBackupArchive(
     val notes: List<NoteEntity>,
     val bookmarks: List<BookmarkEntity>,
     val history: List<ReadingHistoryEntity>,
+    val bookProgress: List<BookProgressEntity> = emptyList(),
+    val settings: ReaderSettingsSnapshot? = null,
 )
 
 class UserDataRepository(private val dao: UserDao) {
@@ -42,6 +47,7 @@ class UserDataRepository(private val dao: UserDao) {
     val allNotesFlow: Flow<List<NoteEntity>> = dao.observeAllNotes()
     val allBookmarksFlow: Flow<List<BookmarkEntity>> = dao.observeAllBookmarks()
     val historyFlow: Flow<List<ReadingHistoryEntity>> = dao.observeHistory()
+    val bookProgressFlow: Flow<List<BookProgressEntity>> = dao.observeBookProgress()
 
     fun observeHighlightsForBook(bookId: Int): Flow<List<HighlightEntity>> =
         dao.observeHighlightsInRange(VerseId.bookStart(bookId), VerseId.bookEnd(bookId))
@@ -161,8 +167,19 @@ class UserDataRepository(private val dao: UserDao) {
         dao.deleteBookmark(id)
     }
 
+    suspend fun recordBookProgress(bookId: Int, chapter: Int, verse: Int) = withContext(Dispatchers.IO) {
+        dao.upsertBookProgress(
+            BookProgressEntity(
+                bookId = bookId,
+                verseId = VerseId.of(bookId, chapter, verse.coerceAtLeast(1)),
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
     suspend fun recordHistory(bookId: Int, chapter: Int, verse: Int) = withContext(Dispatchers.IO) {
         val vid = VerseId.of(bookId, chapter, verse)
+        dao.upsertBookProgress(BookProgressEntity(bookId = bookId, verseId = vid, updatedAt = System.currentTimeMillis()))
         val recent = dao.getAllHistory().firstOrNull()
         if (recent != null && recent.verseId == vid) {
             return@withContext
@@ -176,27 +193,40 @@ class UserDataRepository(private val dao: UserDao) {
         dao.trimHistory()
     }
 
-    suspend fun exportLosslessJson(): String = withContext(Dispatchers.IO) {
-        val archive = BsbBackupArchive(
-            exportedAtMillis = System.currentTimeMillis(),
-            ribbons = dao.getAllRibbons(),
-            highlights = dao.getAllHighlights(),
-            notes = dao.getAllNotes(),
-            bookmarks = dao.getAllBookmarks(),
-            history = dao.getAllHistory(),
-        )
-        json.encodeToString(archive)
-    }
+    /**
+     * Lossless JSON archive export preserving user.db (ribbons, highlights, notes, bookmarks,
+     * reading history, per-book progress) AND complete ReaderSettings (typography, theme, canon, last-read).
+     */
+    suspend fun exportLosslessJson(prefsRepo: ReaderPreferencesRepository? = null): String =
+        withContext(Dispatchers.IO) {
+            val archive = BsbBackupArchive(
+                exportedAtMillis = System.currentTimeMillis(),
+                ribbons = dao.getAllRibbons(),
+                highlights = dao.getAllHighlights(),
+                notes = dao.getAllNotes(),
+                bookmarks = dao.getAllBookmarks(),
+                history = dao.getAllHistory(),
+                bookProgress = dao.getAllBookProgress(),
+                settings = prefsRepo?.currentSettings()?.toSnapshot(),
+            )
+            json.encodeToString(archive)
+        }
 
-    suspend fun importLosslessJson(rawJson: String): Result<String> = withContext(Dispatchers.IO) {
+    /**
+     * Atomic transactional restore of user.db + ReaderSettings (backward-compatible with formatVersion 1).
+     */
+    suspend fun importLosslessJson(
+        rawJson: String,
+        prefsRepo: ReaderPreferencesRepository? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val archive = json.decodeFromString<BsbBackupArchive>(rawJson)
             require(archive.formatVersion >= 1) { "Unsupported backup format version" }
 
-            // Deduplicate bookmarks by unique BBCCCVVV verseId before atomic transactional replace
             val cleanBookmarks = archive.bookmarks
                 .distinctBy { it.verseId }
                 .map { it.copy(id = 0) }
+            val cleanProgress = archive.bookProgress.distinctBy { it.bookId }
 
             dao.replaceAllUserData(
                 ribbons = archive.ribbons.map { it.copy(id = 0) },
@@ -204,11 +234,17 @@ class UserDataRepository(private val dao: UserDao) {
                 notes = archive.notes.map { it.copy(id = 0) },
                 bookmarks = cleanBookmarks,
                 history = archive.history.map { it.copy(id = 0) },
+                bookProgress = cleanProgress,
             )
 
+            if (archive.settings != null && prefsRepo != null) {
+                prefsRepo.restoreFromSnapshot(archive.settings)
+            }
+
             ensureDefaultRibbons()
+            val prefNote = if (archive.settings != null) " + reader preferences" else ""
             "Restored ${archive.ribbons.size} ribbons, ${archive.highlights.size} highlights, " +
-                "${archive.notes.size} notes, ${cleanBookmarks.size} bookmarks."
+                "${archive.notes.size} notes, ${cleanBookmarks.size} bookmarks$prefNote."
         }
     }
 

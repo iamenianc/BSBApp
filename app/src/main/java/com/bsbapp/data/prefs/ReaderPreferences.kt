@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 
 private val Context.readerDataStore: DataStore<Preferences> by preferencesDataStore(name = "reader_prefs")
 
@@ -46,12 +47,39 @@ enum class CopyFormat(val label: String) {
     WITH_VERSE_NUMBERS("Numbered"),
 }
 
+@Serializable
 data class LastReadPosition(
-    val bookId: Int = 1,        // Genesis
+    val bookId: Int = 1,
+    val bookName: String = "Genesis",
     val chapterNumber: Int = 1,
     val verseNumber: Int = 1,
     val blockId: Int = 0,
-    val charOffset: Int = 0,
+    /** Proportional offset (0f..1f) inside [blockId] so mid-paragraph restoration survives rotation & font changes. */
+    val blockScrollFraction: Float = 0f,
+)
+
+@Serializable
+data class ReaderSettingsSnapshot(
+    val theme: String = ReadingTheme.WARM_CREAM.name,
+    val followSystemTheme: Boolean = false,
+    val preferredLightTheme: String = ReadingTheme.WARM_CREAM.name,
+    val preferredDarkTheme: String = ReadingTheme.SOFT_CHARCOAL.name,
+    val fontChoice: String = FontChoice.LITERATA.name,
+    val fontSizeSp: Float = 17.5f,
+    val lineHeightMultiplier: Float = 1.58f,
+    val marginScale: Float = 1.0f,
+    val readingMode: String = ReadingMode.SCROLL.name,
+    val redLetterEnabled: Boolean = true,
+    val justifyText: Boolean = true,
+    val showVerseNumbers: Boolean = false,
+    val showSectionHeadings: Boolean = false,
+    val eInkMode: Boolean = false,
+    val volumeKeyPageTurn: Boolean = false,
+    val canonOrder: String = CanonOrder.PROTESTANT.name,
+    val copyFormat: String = CopyFormat.WITH_CITATION.name,
+    val keepScreenAwake: Boolean = true,
+    val brightnessOverride: Float = -1f,
+    val lastRead: LastReadPosition = LastReadPosition(),
 )
 
 data class ReaderSettings(
@@ -66,15 +94,39 @@ data class ReaderSettings(
     val readingMode: ReadingMode = ReadingMode.SCROLL,
     val redLetterEnabled: Boolean = true,
     val justifyText: Boolean = true,
-    val showVerseNumbers: Boolean = false,      // Rule 6: stripped from default canvas
-    val showSectionHeadings: Boolean = false,   // Rule 6: stripped from default canvas
-    val eInkMode: Boolean = false,              // Rule 12: instant-cut redraws
-    val canonOrder: CanonOrder = CanonOrder.PROTESTANT, // Rule 9
+    val showVerseNumbers: Boolean = false,
+    val showSectionHeadings: Boolean = false,
+    val eInkMode: Boolean = false,
+    val volumeKeyPageTurn: Boolean = false,
+    val canonOrder: CanonOrder = CanonOrder.PROTESTANT,
     val copyFormat: CopyFormat = CopyFormat.WITH_CITATION,
-    val keepScreenAwake: Boolean = true,        // Rule 18: gentle active reading wake
-    val brightnessOverride: Float = -1f,        // Rule 15: inside sheet, -1 = system
+    val keepScreenAwake: Boolean = true,
+    val brightnessOverride: Float = -1f,
     val lastRead: LastReadPosition = LastReadPosition(),
-)
+) {
+    fun toSnapshot(): ReaderSettingsSnapshot = ReaderSettingsSnapshot(
+        theme = theme.name,
+        followSystemTheme = followSystemTheme,
+        preferredLightTheme = preferredLightTheme.name,
+        preferredDarkTheme = preferredDarkTheme.name,
+        fontChoice = fontChoice.name,
+        fontSizeSp = fontSizeSp,
+        lineHeightMultiplier = lineHeightMultiplier,
+        marginScale = marginScale,
+        readingMode = readingMode.name,
+        redLetterEnabled = redLetterEnabled,
+        justifyText = justifyText,
+        showVerseNumbers = showVerseNumbers,
+        showSectionHeadings = showSectionHeadings,
+        eInkMode = eInkMode,
+        volumeKeyPageTurn = volumeKeyPageTurn,
+        canonOrder = canonOrder.name,
+        copyFormat = copyFormat.name,
+        keepScreenAwake = keepScreenAwake,
+        brightnessOverride = brightnessOverride,
+        lastRead = lastRead,
+    )
+}
 
 class ReaderPreferencesRepository(private val context: Context) {
 
@@ -93,16 +145,18 @@ class ReaderPreferencesRepository(private val context: Context) {
         val SHOW_VERSE_NUMBERS = booleanPreferencesKey("show_verse_numbers")
         val SHOW_SECTION_HEADINGS = booleanPreferencesKey("show_section_headings")
         val EINK_MODE = booleanPreferencesKey("eink_mode")
+        val VOLUME_KEY_PAGE_TURN = booleanPreferencesKey("volume_key_page_turn")
         val CANON_ORDER = stringPreferencesKey("canon_order")
         val COPY_FORMAT = stringPreferencesKey("copy_format")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
         val BRIGHTNESS_OVERRIDE = floatPreferencesKey("brightness_override")
 
         val LAST_BOOK_ID = intPreferencesKey("last_book_id")
+        val LAST_BOOK_NAME = stringPreferencesKey("last_book_name")
         val LAST_CHAPTER = intPreferencesKey("last_chapter")
         val LAST_VERSE = intPreferencesKey("last_verse")
         val LAST_BLOCK_ID = intPreferencesKey("last_block_id")
-        val LAST_CHAR_OFFSET = intPreferencesKey("last_char_offset")
+        val LAST_SCROLL_FRACTION = floatPreferencesKey("last_scroll_fraction")
     }
 
     val settingsFlow: Flow<ReaderSettings> = context.readerDataStore.data.map { prefs ->
@@ -121,21 +175,53 @@ class ReaderPreferencesRepository(private val context: Context) {
             showVerseNumbers = prefs[Keys.SHOW_VERSE_NUMBERS] ?: false,
             showSectionHeadings = prefs[Keys.SHOW_SECTION_HEADINGS] ?: false,
             eInkMode = prefs[Keys.EINK_MODE] ?: false,
+            volumeKeyPageTurn = prefs[Keys.VOLUME_KEY_PAGE_TURN] ?: false,
             canonOrder = enumOrDefault(prefs[Keys.CANON_ORDER], CanonOrder.PROTESTANT),
             copyFormat = enumOrDefault(prefs[Keys.COPY_FORMAT], CopyFormat.WITH_CITATION),
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: true,
             brightnessOverride = prefs[Keys.BRIGHTNESS_OVERRIDE] ?: -1f,
             lastRead = LastReadPosition(
                 bookId = prefs[Keys.LAST_BOOK_ID] ?: 1,
+                bookName = prefs[Keys.LAST_BOOK_NAME] ?: "Genesis",
                 chapterNumber = prefs[Keys.LAST_CHAPTER] ?: 1,
                 verseNumber = prefs[Keys.LAST_VERSE] ?: 1,
                 blockId = prefs[Keys.LAST_BLOCK_ID] ?: 0,
-                charOffset = prefs[Keys.LAST_CHAR_OFFSET] ?: 0,
+                blockScrollFraction = (prefs[Keys.LAST_SCROLL_FRACTION] ?: 0f).coerceIn(0f, 0.98f),
             ),
         )
     }
 
     suspend fun currentSettings(): ReaderSettings = settingsFlow.first()
+
+    suspend fun restoreFromSnapshot(snapshot: ReaderSettingsSnapshot) {
+        context.readerDataStore.edit {
+            it[Keys.THEME] = enumOrDefault(snapshot.theme, ReadingTheme.WARM_CREAM).name
+            it[Keys.FOLLOW_SYSTEM_THEME] = snapshot.followSystemTheme
+            it[Keys.LIGHT_THEME] = enumOrDefault(snapshot.preferredLightTheme, ReadingTheme.WARM_CREAM).name
+            it[Keys.DARK_THEME] = enumOrDefault(snapshot.preferredDarkTheme, ReadingTheme.SOFT_CHARCOAL).name
+            it[Keys.FONT_CHOICE] = enumOrDefault(snapshot.fontChoice, FontChoice.LITERATA).name
+            it[Keys.FONT_SIZE_SP] = snapshot.fontSizeSp.coerceIn(14f, 30f)
+            it[Keys.LINE_HEIGHT] = snapshot.lineHeightMultiplier.coerceIn(1.4f, 1.8f)
+            it[Keys.MARGIN_SCALE] = snapshot.marginScale.coerceIn(0.75f, 1.35f)
+            it[Keys.READING_MODE] = enumOrDefault(snapshot.readingMode, ReadingMode.SCROLL).name
+            it[Keys.RED_LETTER] = snapshot.redLetterEnabled
+            it[Keys.JUSTIFY_TEXT] = snapshot.justifyText
+            it[Keys.SHOW_VERSE_NUMBERS] = snapshot.showVerseNumbers
+            it[Keys.SHOW_SECTION_HEADINGS] = snapshot.showSectionHeadings
+            it[Keys.EINK_MODE] = snapshot.eInkMode
+            it[Keys.VOLUME_KEY_PAGE_TURN] = snapshot.volumeKeyPageTurn
+            it[Keys.CANON_ORDER] = enumOrDefault(snapshot.canonOrder, CanonOrder.PROTESTANT).name
+            it[Keys.COPY_FORMAT] = enumOrDefault(snapshot.copyFormat, CopyFormat.WITH_CITATION).name
+            it[Keys.KEEP_SCREEN_AWAKE] = snapshot.keepScreenAwake
+            it[Keys.BRIGHTNESS_OVERRIDE] = snapshot.brightnessOverride
+            it[Keys.LAST_BOOK_ID] = snapshot.lastRead.bookId
+            it[Keys.LAST_BOOK_NAME] = snapshot.lastRead.bookName
+            it[Keys.LAST_CHAPTER] = snapshot.lastRead.chapterNumber
+            it[Keys.LAST_VERSE] = snapshot.lastRead.verseNumber
+            it[Keys.LAST_BLOCK_ID] = snapshot.lastRead.blockId
+            it[Keys.LAST_SCROLL_FRACTION] = snapshot.lastRead.blockScrollFraction.coerceIn(0f, 0.98f)
+        }
+    }
 
     suspend fun updateTheme(theme: ReadingTheme) {
         context.readerDataStore.edit {
@@ -195,6 +281,10 @@ class ReaderPreferencesRepository(private val context: Context) {
         context.readerDataStore.edit { it[Keys.EINK_MODE] = enabled }
     }
 
+    suspend fun updateVolumeKeyPageTurn(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.VOLUME_KEY_PAGE_TURN] = enabled }
+    }
+
     suspend fun updateCanonOrder(order: CanonOrder) {
         context.readerDataStore.edit { it[Keys.CANON_ORDER] = order.name }
     }
@@ -214,10 +304,11 @@ class ReaderPreferencesRepository(private val context: Context) {
     suspend fun saveLastRead(position: LastReadPosition) {
         context.readerDataStore.edit {
             it[Keys.LAST_BOOK_ID] = position.bookId
+            it[Keys.LAST_BOOK_NAME] = position.bookName
             it[Keys.LAST_CHAPTER] = position.chapterNumber
             it[Keys.LAST_VERSE] = position.verseNumber
             it[Keys.LAST_BLOCK_ID] = position.blockId
-            it[Keys.LAST_CHAR_OFFSET] = position.charOffset
+            it[Keys.LAST_SCROLL_FRACTION] = position.blockScrollFraction.coerceIn(0f, 0.98f)
         }
     }
 

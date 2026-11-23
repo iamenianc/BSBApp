@@ -142,3 +142,21 @@ data class ReadingHistoryEntity(
     val chapterNumber: Int get() = VerseId.chapter(verseId)
     val verseNumber: Int get() = VerseId.verse(verseId)
 }
+
+/**
+ * Per-book last-read memory so Picker can offer "Continue Ch. X:Y" in every book (Fix 8).
+ */
+@Serializable
+@Entity(tableName = "book_progress")
+data class BookProgressEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "book_id")
+    val bookId: Int,
+    @ColumnInfo(name = "verse_id")
+    val verseId: Int, // BBCCCVVV
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: Long,
+) {
+    val chapterNumber: Int get() = VerseId.chapter(verseId)
+    val verseNumber: Int get() = VerseId.verse(verseId)
+}

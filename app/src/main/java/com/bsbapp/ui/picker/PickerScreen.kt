@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -43,8 +44,10 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bsbapp.data.bible.BookEntity
+import com.bsbapp.data.bible.ChapterEntity
 import com.bsbapp.data.prefs.CanonOrder
 import com.bsbapp.data.prefs.FontChoice
+import com.bsbapp.data.user.BookProgressEntity
 import com.bsbapp.ui.theme.BsbFonts
 import com.bsbapp.ui.theme.EditorialIcons
 import com.bsbapp.ui.theme.LocalBsbPalette
@@ -85,7 +88,11 @@ fun PickerScreen(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                         .clickable {
-                            if (state.selectedBook != null) viewModel.clearSelectedBook() else onClose()
+                            when {
+                                state.selectedChapterForVerses != null -> viewModel.clearSelectedChapter()
+                                state.selectedBook != null -> viewModel.clearSelectedBook()
+                                else -> onClose()
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -97,8 +104,14 @@ fun PickerScreen(
                     )
                 }
                 Spacer(Modifier.width(4.dp))
+                val titleText = when {
+                    state.selectedBook != null && state.selectedChapterForVerses != null ->
+                        "${state.selectedBook!!.name} ${state.selectedChapterForVerses!!.chapterNumber}"
+                    state.selectedBook != null -> state.selectedBook!!.name
+                    else -> "Books & Passages"
+                }
                 BasicText(
-                    text = state.selectedBook?.name ?: "Books & Passages",
+                    text = titleText,
                     style = TextStyle(
                         fontFamily = fontFamily,
                         fontSize = 17.sp,
@@ -109,7 +122,6 @@ fun PickerScreen(
             }
 
             if (state.selectedBook == null) {
-                // Rule 9: Protestant 66-book vs Hebrew Tanakh canonical arrangement toggle
                 Row(
                     modifier = Modifier.border(1.dp, palette.hairline),
                     verticalAlignment = Alignment.CenterVertically,
@@ -135,96 +147,120 @@ fun PickerScreen(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
 
-        // Fast Reference Entry bar (Rule 15: "1co 13 4", "jn 3:16", "ps 23" -> instant jump)
-        Column(
+        // Fast Reference Entry bar (Rule 15) — centered to 640dp max measure on wide screens (Refinement 7.4)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.surfaceSubtle)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .background(palette.surfaceSubtle),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
+            Column(
                 modifier = Modifier
+                    .widthIn(max = 640.dp)
                     .fillMaxWidth()
-                    .background(palette.paper)
-                    .border(1.dp, palette.hairline)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                if (state.quickRefInput.isEmpty()) {
-                    BasicText(
-                        text = "Quick jump (e.g. 1co 13 4, ps 23, mt 17:21)…",
-                        style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.inkMuted),
-                    )
-                }
-                BasicTextField(
-                    value = state.quickRefInput,
-                    onValueChange = { viewModel.onQuickRefChanged(it) },
-                    singleLine = true,
-                    textStyle = TextStyle(fontFamily = fontFamily, fontSize = 15.sp, color = palette.ink),
-                    cursorBrush = SolidColor(palette.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(
-                        onGo = {
-                            state.parsedQuickRef?.let { ref ->
-                                onNavigateToPassage(ref.book.id, ref.startChapter, ref.startVerse ?: 1)
-                            }
-                        }
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            state.parsedQuickRef?.let { ref ->
-                Spacer(Modifier.height(8.dp))
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.accentSubtle)
-                        .border(1.dp, palette.accent.copy(alpha = 0.45f))
-                        .clickable {
-                            onNavigateToPassage(ref.book.id, ref.startChapter, ref.startVerse ?: 1)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(palette.paper)
+                        .border(1.dp, palette.hairline)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    BasicText(
-                        text = "Jump to ${ref.formatDisplay()}",
-                        style = TextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
+                    if (state.quickRefInput.isEmpty()) {
+                        BasicText(
+                            text = "Quick jump (e.g. 1co 13 4, ps 119 105, mt 17:21)…",
+                            style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.inkMuted),
+                        )
+                    }
+                    BasicTextField(
+                        value = state.quickRefInput,
+                        onValueChange = { viewModel.onQuickRefChanged(it) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontFamily = fontFamily, fontSize = 15.sp, color = palette.ink),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(
+                            onGo = {
+                                state.parsedQuickRef?.let { ref ->
+                                    onNavigateToPassage(ref.book.id, ref.startChapter, ref.startVerse ?: 1)
+                                }
+                            }
                         ),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    BasicText(
-                        text = "Go →",
-                        style = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, color = palette.accent),
-                    )
+                }
+                state.parsedQuickRef?.let { ref ->
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.accentSubtle)
+                            .border(1.dp, palette.accent.copy(alpha = 0.45f))
+                            .clickable { onNavigateToPassage(ref.book.id, ref.startChapter, ref.startVerse ?: 1) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BasicText(
+                            text = "Jump to ${ref.formatDisplay()}",
+                            style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.accent),
+                        )
+                        BasicText(
+                            text = "Go →",
+                            style = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, color = palette.accent),
+                        )
+                    }
                 }
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
 
         val selected = state.selectedBook
-        if (selected == null) {
-            BookListSection(
-                books = state.books,
-                canonOrder = state.canonOrder,
-                currentBookId = currentBookId,
-                fontFamily = fontFamily,
-                onBookClick = { viewModel.selectBook(it) },
-            )
-        } else {
-            BookChapterAndPericopeView(
-                book = selected,
-                currentBookId = currentBookId,
-                currentChapter = currentChapter,
-                pericopes = state.pericopes,
-                showPericopesTab = state.showPericopesTab,
-                fontFamily = fontFamily,
-                onSwitchTab = { viewModel.setPericopesTab(it) },
-                onSelectChapter = { ch -> onNavigateToPassage(selected.id, ch, 1) },
-                onSelectPericope = { ch, v -> onNavigateToPassage(selected.id, ch, v) },
-            )
+        val selectedCh = state.selectedChapterForVerses
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(max = 640.dp)
+                .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
+        ) {
+            when {
+                selected == null -> {
+                    BookListSection(
+                        books = state.books,
+                        bookProgressById = state.bookProgressById,
+                        canonOrder = state.canonOrder,
+                        currentBookId = currentBookId,
+                        fontFamily = fontFamily,
+                        onBookClick = { viewModel.selectBook(it) },
+                    )
+                }
+                selectedCh != null -> {
+                    // Optional 3-Step Book -> Chapter -> Verse Grid (Refinement 3)
+                    VerseGridView(
+                        book = selected,
+                        chapter = selectedCh,
+                        fontFamily = fontFamily,
+                        onSelectVerse = { v -> onNavigateToPassage(selected.id, selectedCh.chapterNumber, v) },
+                    )
+                }
+                else -> {
+                    BookChapterAndPericopeView(
+                        book = selected,
+                        bookProgress = state.bookProgressById[selected.id],
+                        currentBookId = currentBookId,
+                        currentChapter = currentChapter,
+                        pericopes = state.pericopes,
+                        showPericopesTab = state.showPericopesTab,
+                        fontFamily = fontFamily,
+                        onSwitchTab = { viewModel.setPericopesTab(it) },
+                        onContinueProgress = { ch, v -> onNavigateToPassage(selected.id, ch, v) },
+                        onSelectChapter = { ch -> viewModel.selectChapterForVerseGrid(ch) },
+                        onSelectPericope = { ch, v -> onNavigateToPassage(selected.id, ch, v) },
+                    )
+                }
+            }
         }
     }
 }
@@ -232,6 +268,7 @@ fun PickerScreen(
 @Composable
 private fun BookListSection(
     books: List<BookEntity>,
+    bookProgressById: Map<Int, BookProgressEntity>,
     canonOrder: CanonOrder,
     currentBookId: Int,
     fontFamily: androidx.compose.ui.text.font.FontFamily,
@@ -273,6 +310,7 @@ private fun BookListSection(
             }
             items(items = sectionBooks, key = { it.id }) { book ->
                 val isCurrent = book.id == currentBookId
+                val prog = bookProgressById[book.id]
                 Column {
                     Row(
                         modifier = Modifier
@@ -295,15 +333,28 @@ private fun BookListSection(
                                 ),
                             )
                         }
-                        BasicText(
-                            text = "${book.chapterCount} ch",
-                            style = TextStyle(
-                                fontFamily = fontFamily,
-                                fontSize = 12.sp,
-                                color = palette.inkMuted,
-                                fontFeatureSettings = "onum",
-                            ),
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (prog != null) {
+                                BasicText(
+                                    text = "Ch. ${prog.chapterNumber}:${prog.verseNumber}",
+                                    style = TextStyle(
+                                        fontFamily = fontFamily,
+                                        fontSize = 11.5.sp,
+                                        color = palette.accent,
+                                        fontFeatureSettings = "onum",
+                                    ),
+                                )
+                            }
+                            BasicText(
+                                text = "${book.chapterCount} ch",
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = 12.sp,
+                                    color = palette.inkMuted,
+                                    fontFeatureSettings = "onum",
+                                ),
+                            )
+                        }
                     }
                     Box(
                         Modifier
@@ -321,19 +372,20 @@ private fun BookListSection(
 @Composable
 private fun BookChapterAndPericopeView(
     book: BookEntity,
+    bookProgress: BookProgressEntity?,
     currentBookId: Int,
     currentChapter: Int,
     pericopes: List<com.bsbapp.data.bible.BlockEntity>,
     showPericopesTab: Boolean,
     fontFamily: androidx.compose.ui.text.font.FontFamily,
     onSwitchTab: (Boolean) -> Unit,
+    onContinueProgress: (chapter: Int, verse: Int) -> Unit,
     onSelectChapter: (Int) -> Unit,
     onSelectPericope: (chapter: Int, verse: Int) -> Unit,
 ) {
     val palette = LocalBsbPalette.current
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Optional Book Flyleaf summary header (Rule 9)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -342,13 +394,33 @@ private fun BookChapterAndPericopeView(
         ) {
             BasicText(
                 text = "${book.genre} · ${book.chapterCount} chapters · ${book.verseCount} verses",
-                style = TextStyle(
-                    fontFamily = fontFamily,
-                    fontSize = 12.5.sp,
-                    fontStyle = FontStyle.Italic,
-                    color = palette.inkSecondary,
-                ),
+                style = TextStyle(fontFamily = fontFamily, fontSize = 12.5.sp, fontStyle = FontStyle.Italic, color = palette.inkSecondary),
             )
+
+            // Fix 8: One-tap "Continue where you left off" per book!
+            if (bookProgress != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.accentSubtle)
+                        .border(1.dp, palette.accent.copy(alpha = 0.45f))
+                        .clickable { onContinueProgress(bookProgress.chapterNumber, bookProgress.verseNumber) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        text = "Continue at ${book.shortName} ${bookProgress.chapterNumber}:${bookProgress.verseNumber}",
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.accent),
+                    )
+                    BasicText(
+                        text = "Resume →",
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 12.5.sp, color = palette.accent),
+                    )
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 TabLink("Chapters", !showPericopesTab, fontFamily) { onSwitchTab(false) }
@@ -359,6 +431,7 @@ private fun BookChapterAndPericopeView(
 
         if (!showPericopesTab) {
             val chapters = (1..book.chapterCount).toList()
+            val lastCh = bookProgress?.chapterNumber
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 62.dp),
                 modifier = Modifier.fillMaxSize(),
@@ -367,7 +440,7 @@ private fun BookChapterAndPericopeView(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(chapters, key = { it }) { ch ->
-                    val isCurrent = book.id == currentBookId && ch == currentChapter
+                    val isCurrent = (book.id == currentBookId && ch == currentChapter) || ch == lastCh
                     Box(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
@@ -391,7 +464,6 @@ private fun BookChapterAndPericopeView(
                 }
             }
         } else {
-            // Pericope Index built from bsb_usx.zip s1/s2 headings (Rule 16)
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(vertical = 8.dp),
@@ -424,12 +496,8 @@ private fun BookChapterAndPericopeView(
                             )
                             Spacer(Modifier.width(12.dp))
                             BasicText(
-                                text = "Ch. ${heading.chapterNumber}",
-                                style = TextStyle(
-                                    fontFamily = fontFamily,
-                                    fontSize = 12.sp,
-                                    color = palette.inkMuted,
-                                ),
+                                text = "${heading.chapterNumber}:${heading.startVerse ?: 1}",
+                                style = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, color = palette.inkMuted),
                             )
                         }
                         Box(
@@ -440,6 +508,76 @@ private fun BookChapterAndPericopeView(
                                 .background(palette.hairline.copy(alpha = 0.6f))
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerseGridView(
+    book: BookEntity,
+    chapter: ChapterEntity,
+    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    onSelectVerse: (Int) -> Unit,
+) {
+    val palette = LocalBsbPalette.current
+    val verses = (1..chapter.verseCount.coerceAtLeast(1)).toList()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 50.dp)
+                .background(palette.accentSubtle)
+                .clickable { onSelectVerse(1) }
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = "Open Chapter ${chapter.chapterNumber} (v. 1) →",
+                style = TextStyle(fontFamily = fontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.accent),
+            )
+            BasicText(
+                text = "${book.shortName} ${chapter.chapterNumber}:1",
+                style = TextStyle(fontFamily = fontFamily, fontSize = 12.5.sp, color = palette.accent),
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+
+        BasicText(
+            text = "OR JUMP TO VERSE",
+            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, letterSpacing = 0.16.em, color = palette.inkMuted),
+            modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp),
+        )
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 56.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(verses, key = { it }) { v ->
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .background(palette.surfaceSubtle)
+                        .border(1.dp, palette.hairline)
+                        .clickable { onSelectVerse(v) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = v.toString(),
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = 15.sp,
+                            color = palette.ink,
+                            textAlign = TextAlign.Center,
+                            fontFeatureSettings = "lnum",
+                        ),
+                    )
                 }
             }
         }

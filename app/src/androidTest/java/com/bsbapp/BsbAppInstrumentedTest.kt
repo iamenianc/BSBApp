@@ -59,6 +59,11 @@ class BsbAppInstrumentedTest {
         val prodigal = lukeHeadings.firstOrNull { it.chapterNumber == 15 && it.text.contains("Prodigal") }
         assertNotNull("Expected Luke 15 Prodigal Son pericope heading", prodigal)
         assertEquals(11, prodigal!!.startVerse)
+
+        // Single-book search filter (Fix 9: "In John" returns only hits from bookId = 43)
+        val johnLight = repo.search("light", bookIdFilter = 43, limit = 50)
+        assertTrue("Expected hits for 'light' in John", johnLight.isNotEmpty())
+        assertTrue("All hits must belong to John (43)", johnLight.all { it.bookId == 43 })
     }
 
     @Test
@@ -66,8 +71,14 @@ class BsbAppInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val userDb = UserDatabase.create(context)
         val userRepo = UserDataRepository(userDb.userDao())
+        val prefsRepo = com.bsbapp.data.prefs.ReaderPreferencesRepository(context)
 
         userRepo.ensureDefaultRibbons()
+        prefsRepo.updateFontChoice(com.bsbapp.data.prefs.FontChoice.EB_GARAMOND)
+        prefsRepo.updateFontSize(20f)
+        prefsRepo.updateVolumeKeyPageTurn(true)
+        userRepo.recordBookProgress(23, 42, 1) // Isaiah 42:1
+
         val jhn3_16 = VerseId.of(43, 3, 16)
         userRepo.saveHighlight(
             HighlightEntity(
@@ -79,7 +90,7 @@ class BsbAppInstrumentedTest {
                 exactQuote = "For God so loved the world",
                 suffixQuote = " that He gave",
                 colorKey = "OCHRE",
-                styleKey = "WASH",
+                styleKey = "MARGIN_BAR",
                 createdAt = System.currentTimeMillis(),
             )
         )
@@ -99,11 +110,19 @@ class BsbAppInstrumentedTest {
         )
         userRepo.toggleBookmark(43, 3, 16, "John 3:16")
 
-        val jsonBackup = userRepo.exportLosslessJson()
+        val jsonBackup = userRepo.exportLosslessJson(prefsRepo)
         assertTrue(jsonBackup.contains("43003016"))
         assertTrue(jsonBackup.contains("Key gospel summary verse."))
+        assertTrue(jsonBackup.contains("EB_GARAMOND"))
+        assertTrue(jsonBackup.contains("23042001"))
 
-        val restoreResult = userRepo.importLosslessJson(jsonBackup)
+        // Change prefs then restore from JSON backup and verify preferences + bookProgress restored atomically
+        prefsRepo.updateFontChoice(com.bsbapp.data.prefs.FontChoice.LITERATA)
+        prefsRepo.updateVolumeKeyPageTurn(false)
+        val restoreResult = userRepo.importLosslessJson(jsonBackup, prefsRepo)
         assertTrue(restoreResult.isSuccess)
+        assertEquals(com.bsbapp.data.prefs.FontChoice.EB_GARAMOND, prefsRepo.currentSettings().fontChoice)
+        assertEquals(20f, prefsRepo.currentSettings().fontSizeSp, 0.01f)
+        assertTrue(prefsRepo.currentSettings().volumeKeyPageTurn)
     }
 }

@@ -18,31 +18,41 @@ import com.bsbapp.data.user.HighlightEntity
 import com.bsbapp.ui.theme.BsbFonts
 import com.bsbapp.ui.theme.BsbPalette
 
+data class MarginBarSpan(
+    val renderedStart: Int,
+    val renderedEnd: Int,
+    val colorKey: String,
+)
+
 data class BuiltBlockText(
     val annotated: AnnotatedString,
     /** Maps rendered character indices back to raw block.text character indices. */
     val renderedToRawOffset: IntArray,
-    /** Maps raw block.text indices to rendered indices (length = raw.length + 1). */
+    /** Maps raw block.text indices (0..block.text.length) to rendered character indices. */
     val rawToRenderedOffset: IntArray,
-    val hasMarginBarHighlight: HighlightEntity?,
+    /** Exact line-aligned margin bar highlight spans (multiple bars per block supported — Fix 5). */
+    val marginBarSpans: List<MarginBarSpan>,
 ) {
     fun rawOffsetFor(renderedOffset: Int): Int {
         if (renderedToRawOffset.isEmpty()) return 0
         return renderedToRawOffset[renderedOffset.coerceIn(0, renderedToRawOffset.lastIndex)]
+    }
+
+    fun renderedOffsetForRaw(rawOffset: Int): Int {
+        if (rawToRenderedOffset.isEmpty()) return 0
+        return rawToRenderedOffset[rawOffset.coerceIn(0, rawToRenderedOffset.lastIndex)]
     }
 }
 
 object ScriptureAnnotatedBuilder {
 
     /**
-     * Builds a book-grade AnnotatedString for a single USX block, applying:
-     * - Optional inline verse numbers (OFF by default per Design Rule 6)
-     * - True OpenType small caps (c2sc) for LORD/GOD Divine Name spans (Rule 1)
-     * - Matching Hebrew serif fallback (Frank Ruhl Libre) for א-ת (Rule 1)
-     * - Muted rubric accent for Words of Jesus (wj) when enabled (Rule 11)
-     * - Update-safe word-anchored highlights (Underline / Wash / Margin Bar) (Rule 17)
-     * - Active selection highlight range
-     * - Optional first-character omission when rendering a measured Drop Cap (Rule 8)
+     * Builds a book-grade AnnotatedString for a USX paragraph block:
+     * - OpenType c2sc true small caps for LORD / GOD
+     * - Automatic Frank Ruhl Libre Hebrew fallback for א-ת
+     * - Optional muted verse numerals
+     * - Update-safe highlights with multi-bar margin span tracking
+     * - Target-verse arrival highlight pulse & active drag/word/multi-verse selection
      */
     fun buildBlockText(
         block: BlockEntity,
@@ -59,9 +69,8 @@ object ScriptureAnnotatedBuilder {
         omitLeadingCharForDropCap: Boolean = false,
     ): BuiltBlockText {
         val raw = block.text
-        val skipStart = if (omitLeadingCharForDropCap && raw.isNotEmpty()) 1 else 0
+        val effectiveStart = if (omitLeadingCharForDropCap && raw.isNotEmpty()) 1 else 0
 
-        // Verse start offsets within raw block text (when inline verse numbers are toggled on)
         val verseStarts = if (showVerseNumbers && segments.isNotEmpty()) {
             segments.associateBy { it.startChar }
         } else {
@@ -70,14 +79,14 @@ object ScriptureAnnotatedBuilder {
 
         val rawToRendered = IntArray(raw.length + 1)
         val renderedToRawList = ArrayList<Int>(raw.length + 16)
-        var marginBarHighlight: HighlightEntity? = null
+        val marginBars = ArrayList<MarginBarSpan>()
 
         val annotated = buildAnnotatedString {
             var rIdx = 0
-            for (i in 0 until skipStart) {
+            for (i in 0 until effectiveStart) {
                 rawToRendered[i] = 0
             }
-            for (i in skipStart until raw.length) {
+            for (i in effectiveStart until raw.length) {
                 val seg = verseStarts[i]
                 if (seg != null && seg.segmentIndex == 0) {
                     val label = "${seg.verseNumber}\u00A0"
@@ -106,39 +115,39 @@ object ScriptureAnnotatedBuilder {
             renderedToRawList.add(raw.length)
 
             val totalRendered = length
-            fun mapStart(rawIdx: Int): Int = rawToRendered[rawIdx.coerceIn(0, raw.length)].coerceIn(0, totalRendered)
-            fun mapEnd(rawIdx: Int): Int = rawToRendered[rawIdx.coerceIn(0, raw.length)].coerceIn(0, totalRendered)
+            fun mapPos(rawIdx: Int): Int =
+                rawToRendered[rawIdx.coerceIn(effectiveStart, raw.length)].coerceIn(0, totalRendered)
 
             // 1. USX inline spans: wj, nd (LORD/GOD true small caps), add/tl/qs
             val supportsSmcp = BsbFonts.supportsSmallCapsFeature(fontChoice)
             for (span in inlineSpans) {
-                val s = mapStart(span.startChar)
-                val e = mapEnd(span.endChar)
+                if (span.endChar <= effectiveStart || span.startChar >= raw.length) continue
+                val s = mapPos(span.startChar)
+                val e = mapPos(span.endChar)
                 if (e <= s) continue
                 when (span.style) {
                     "wj" -> if (redLetterEnabled) {
                         addStyle(SpanStyle(color = palette.accent), s, e)
                     }
                     "nd" -> {
-                        // Preserve underlying uppercase "LORD"/"GOD" while rendering true small caps on tail letters ("ORD"/"OD")
-                        if (e - s >= 2) {
+                        val tailStart = if (span.startChar >= effectiveStart) s + 1 else s
+                        if (e > tailStart) {
                             if (supportsSmcp) {
                                 addStyle(
                                     SpanStyle(
                                         fontFeatureSettings = "c2sc",
                                         letterSpacing = 0.03.em,
                                     ),
-                                    s + 1,
+                                    tailStart,
                                     e,
                                 )
                             } else {
-                                // Clean typographic small-cap emulation for fonts lacking c2sc (e.g. Atkinson)
                                 addStyle(
                                     SpanStyle(
                                         fontSize = 0.80.em,
                                         letterSpacing = 0.04.em,
                                     ),
-                                    s + 1,
+                                    tailStart,
                                     e,
                                 )
                             }
@@ -152,29 +161,25 @@ object ScriptureAnnotatedBuilder {
 
             // 2. Automatic matching Hebrew serif fallback (Frank Ruhl Libre) for א-ת (Rule 1)
             var hebStart = -1
-            for (i in skipStart until raw.length) {
+            for (i in effectiveStart until raw.length) {
                 val ch = raw[i]
                 val isHebrew = ch in '\u0590'..'\u05FF'
                 if (isHebrew && hebStart < 0) {
                     hebStart = i
                 } else if (!isHebrew && hebStart >= 0) {
-                    val s = mapStart(hebStart)
-                    val e = mapEnd(i)
-                    if (e > s) {
-                        addStyle(SpanStyle(fontFamily = BsbFonts.frankRuhlHebrew), s, e)
-                    }
+                    val s = mapPos(hebStart)
+                    val e = mapPos(i)
+                    if (e > s) addStyle(SpanStyle(fontFamily = BsbFonts.frankRuhlHebrew), s, e)
                     hebStart = -1
                 }
             }
             if (hebStart >= 0) {
-                val s = mapStart(hebStart)
-                val e = mapEnd(raw.length)
-                if (e > s) {
-                    addStyle(SpanStyle(fontFamily = BsbFonts.frankRuhlHebrew), s, e)
-                }
+                val s = mapPos(hebStart)
+                val e = mapPos(raw.length)
+                if (e > s) addStyle(SpanStyle(fontFamily = BsbFonts.frankRuhlHebrew), s, e)
             }
 
-            // 3. Update-safe highlights anchored to verse segments (Rule 17)
+            // 3. Update-safe highlights anchored to verse segments (Rule 17 + Fix 5 multi-bar support)
             if (highlights.isNotEmpty() && segments.isNotEmpty()) {
                 for (hl in highlights) {
                     if (hl.chapterNumber != block.chapterNumber) continue
@@ -196,14 +201,14 @@ object ScriptureAnnotatedBuilder {
                                 strictQuoteMatch = isMultiSegmentVerse && hl.exactQuote.isNotBlank(),
                             )
                         } else {
-                            // Multi-verse range highlight spans all constituent segments
                             0 until segText.length
                         } ?: continue
 
                         val absStart = (seg.startChar + localRange.first).coerceIn(0, raw.length)
                         val absEnd = (seg.startChar + localRange.last + 1).coerceIn(absStart, raw.length)
-                        val rs = mapStart(absStart)
-                        val re = mapEnd(absEnd)
+                        if (absEnd <= effectiveStart || absStart >= raw.length) continue
+                        val rs = mapPos(absStart)
+                        val re = mapPos(absEnd)
                         if (re <= rs) continue
 
                         val pigment = palette.highlightFor(hl.colorKey)
@@ -217,15 +222,14 @@ object ScriptureAnnotatedBuilder {
                                 re,
                             )
                             "MARGIN_BAR" -> {
-                                marginBarHighlight = hl
+                                marginBars.add(MarginBarSpan(rs, re, hl.colorKey))
                                 addStyle(
-                                    SpanStyle(background = pigment.wash.copy(alpha = 0.14f)),
+                                    SpanStyle(background = pigment.wash.copy(alpha = 0.12f)),
                                     rs,
                                     re,
                                 )
                             }
                             else -> {
-                                // "WASH" subtle archival tint wash
                                 addStyle(
                                     SpanStyle(background = pigment.wash),
                                     rs,
@@ -244,8 +248,9 @@ object ScriptureAnnotatedBuilder {
             ) {
                 for (seg in segments) {
                     if (seg.verseNumber == arrivalHighlightVerse.second) {
-                        val s = mapStart(seg.startChar)
-                        val e = mapEnd(seg.endChar)
+                        if (seg.endChar <= effectiveStart || seg.startChar >= raw.length) continue
+                        val s = mapPos(seg.startChar)
+                        val e = mapPos(seg.endChar)
                         if (e > s) {
                             addStyle(
                                 SpanStyle(
@@ -260,26 +265,27 @@ object ScriptureAnnotatedBuilder {
                 }
             }
 
-            // 5. Active word or multi-verse / multi-block poetic selection range
+            // 5. Active word, thumb-dragged phrase, or multi-verse / multi-block selection range
             if (activeSelection != null && activeSelection.chapterNumber == block.chapterNumber) {
                 if (!activeSelection.isMultiVerseOrWholeVerse &&
                     activeSelection.anchorBlockId == block.id &&
                     activeSelection.singleBlockRawRange != null &&
                     !activeSelection.singleBlockRawRange.isEmpty()
                 ) {
-                    val s = mapStart(activeSelection.singleBlockRawRange.first)
-                    val e = mapEnd(activeSelection.singleBlockRawRange.last + 1)
-                    if (e > s) {
-                        addStyle(SpanStyle(background = palette.selectionBg), s, e)
+                    val rawS = activeSelection.singleBlockRawRange.first
+                    val rawE = activeSelection.singleBlockRawRange.last + 1
+                    if (rawE > effectiveStart && rawS < raw.length) {
+                        val s = mapPos(rawS)
+                        val e = mapPos(rawE)
+                        if (e > s) addStyle(SpanStyle(background = palette.selectionBg), s, e)
                     }
                 } else if (activeSelection.isMultiVerseOrWholeVerse && segments.isNotEmpty()) {
                     for (seg in segments) {
                         if (seg.verseNumber in activeSelection.startVerse..activeSelection.endVerse) {
-                            val s = mapStart(seg.startChar)
-                            val e = mapEnd(seg.endChar)
-                            if (e > s) {
-                                addStyle(SpanStyle(background = palette.selectionBg), s, e)
-                            }
+                            if (seg.endChar <= effectiveStart || seg.startChar >= raw.length) continue
+                            val s = mapPos(seg.startChar)
+                            val e = mapPos(seg.endChar)
+                            if (e > s) addStyle(SpanStyle(background = palette.selectionBg), s, e)
                         }
                     }
                 }
@@ -290,16 +296,10 @@ object ScriptureAnnotatedBuilder {
             annotated = annotated,
             renderedToRawOffset = renderedToRawList.toIntArray(),
             rawToRenderedOffset = rawToRendered,
-            hasMarginBarHighlight = marginBarHighlight,
+            marginBarSpans = marginBars,
         )
     }
 
-    /**
-     * Formats selected scripture text for Copy / Share per Design Rule 17:
-     * - WITH_CITATION (default): preserves poetry line breaks and appends "— Romans 8:1–2 (BSB)"
-     * - PLAIN_PROSE: clean unnumbered text only
-     * - WITH_VERSE_NUMBERS: prefixes each verse cleanly with its verse number
-     */
     fun formatPassageForShare(
         bookName: String,
         chapterNumber: Int,

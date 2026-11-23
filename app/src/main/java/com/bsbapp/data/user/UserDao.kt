@@ -124,6 +124,22 @@ interface UserDao {
     @Query("DELETE FROM reading_history")
     suspend fun clearHistory()
 
+    // Per-book last-read progress (Fix 8)
+    @Query("SELECT * FROM book_progress")
+    fun observeBookProgress(): Flow<List<BookProgressEntity>>
+
+    @Query("SELECT * FROM book_progress")
+    suspend fun getAllBookProgress(): List<BookProgressEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBookProgress(progress: BookProgressEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBookProgressList(items: List<BookProgressEntity>)
+
+    @Query("DELETE FROM book_progress")
+    suspend fun clearBookProgress()
+
     /**
      * Atomic transactional replacement for lossless JSON archive restore:
      * either the entire restore commits cleanly in one transaction, or existing data stays untouched.
@@ -135,16 +151,19 @@ interface UserDao {
         notes: List<NoteEntity>,
         bookmarks: List<BookmarkEntity>,
         history: List<ReadingHistoryEntity>,
+        bookProgress: List<BookProgressEntity>,
     ) {
         clearRibbons()
         clearHighlights()
         clearNotes()
         clearBookmarks()
         clearHistory()
+        clearBookProgress()
         if (ribbons.isNotEmpty()) insertRibbons(ribbons)
         if (highlights.isNotEmpty()) insertHighlights(highlights)
         if (notes.isNotEmpty()) insertNotes(notes)
         if (bookmarks.isNotEmpty()) insertBookmarks(bookmarks)
         if (history.isNotEmpty()) insertHistoryEntries(history)
+        if (bookProgress.isNotEmpty()) upsertBookProgressList(bookProgress)
     }
 }
