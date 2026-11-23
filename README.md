@@ -12,8 +12,8 @@ An offline Android Bible reading app.
 
 - **Language & UI:** Kotlin 2.x, Jetpack Compose, Material 3, Jetpack Navigation 3
 - **Architecture & DI:** MVVM + Unidirectional Data Flow (`StateFlow`), Koin
-- **Offline Data & Search:** Build-time USX 3.1 → SQLite compiler (`bsb.db`), Room + `BundledSQLiteDriver` + FTS5 for scripture/search, separate Room DB + Preferences DataStore for user bookmarks/notes/settings
-- **Build & Tooling:** Gradle Kotlin DSL, Version Catalog, KSP, AGP targeting Android API 35 (`minSdk 26`, JDK 17)
+- **Offline Data & Search:** Build-time USX 3.1 → gzipped SQLite compiler (`assets/bsb.db.gzip`), direct `BundledSQLiteDriver` (`BibleSqliteStore`) + contentless FTS5 (`verses_fts` + 2-verse `search_windows_fts`), separate `BBCCCVVV`-keyed Room `user.db` + Preferences DataStore + lossless JSON/Markdown backup
+- **Build & Tooling:** Gradle Kotlin DSL, Version Catalog, KSP, AGP (`compileSdk 36`, `targetSdk 35`, `minSdk 26`, JDK 17, `arm64-v8a` release ABI filter)
 
 See [docs/tech-stack.md](docs/tech-stack.md) for the full architecture, data pipeline, and rationale.
 

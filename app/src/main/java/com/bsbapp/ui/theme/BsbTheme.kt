@@ -1,0 +1,542 @@
+package com.bsbapp.ui.theme
+
+import android.animation.ValueAnimator
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.bsbapp.R
+import com.bsbapp.data.prefs.FontChoice
+import com.bsbapp.data.prefs.ReaderSettings
+import com.bsbapp.data.prefs.ReadingTheme
+
+@Immutable
+data class HighlightPigment(
+    val key: String,
+    val label: String,
+    val wash: Color,
+    val pen: Color,
+    val swatch: Color,
+)
+
+@Immutable
+data class BsbPalette(
+    val theme: ReadingTheme,
+    val isDark: Boolean,
+    val paper: Color,
+    val surface: Color,
+    val surfaceSubtle: Color,
+    val ink: Color,
+    val inkSecondary: Color,
+    val inkMuted: Color,
+    val hairline: Color,
+    val accent: Color,            // Single muted archival rubric accent (Rule 11)
+    val accentSubtle: Color,
+    val selectionBg: Color,
+    val spineShadow: Color,
+    val highlights: Map<String, HighlightPigment>,
+    val ribbonColors: Map<String, Color>,
+) {
+    fun highlightFor(key: String): HighlightPigment =
+        highlights[key] ?: highlights.values.first()
+
+    fun ribbonColor(key: String): Color =
+        ribbonColors[key] ?: accent
+}
+
+object BsbPalettes {
+
+    private fun lightHighlights(isHighContrast: Boolean): Map<String, HighlightPigment> = mapOf(
+        "OCHRE" to HighlightPigment(
+            key = "OCHRE",
+            label = "Ochre",
+            wash = if (isHighContrast) Color(0x52D6A73A) else Color(0x3DD1A347),
+            pen = Color(0xFF9E7018),
+            swatch = Color(0xFFC2922E),
+        ),
+        "SAGE" to HighlightPigment(
+            key = "SAGE",
+            label = "Sage",
+            wash = if (isHighContrast) Color(0x475E8C62) else Color(0x366B8E6E),
+            pen = Color(0xFF3E6B43),
+            swatch = Color(0xFF5D8561),
+        ),
+        "SLATE" to HighlightPigment(
+            key = "SLATE",
+            label = "Slate",
+            wash = if (isHighContrast) Color(0x47567594) else Color(0x335B7894),
+            pen = Color(0xFF365573),
+            swatch = Color(0xFF53728F),
+        ),
+        "ROSE" to HighlightPigment(
+            key = "ROSE",
+            label = "Rose",
+            wash = if (isHighContrast) Color(0x45A85C5C) else Color(0x33A66262),
+            pen = Color(0xFF8C3E3E),
+            swatch = Color(0xFFA35858),
+        ),
+    )
+
+    private fun darkHighlights(isHighContrast: Boolean): Map<String, HighlightPigment> = mapOf(
+        "OCHRE" to HighlightPigment(
+            key = "OCHRE",
+            label = "Ochre",
+            wash = if (isHighContrast) Color(0x45C99C3B) else Color(0x38B88D35),
+            pen = Color(0xFFD9AE54),
+            swatch = Color(0xFFC99D42),
+        ),
+        "SAGE" to HighlightPigment(
+            key = "SAGE",
+            label = "Sage",
+            wash = if (isHighContrast) Color(0x456E9E72) else Color(0x385E8A63),
+            pen = Color(0xFF8BB88F),
+            swatch = Color(0xFF77A37B),
+        ),
+        "SLATE" to HighlightPigment(
+            key = "SLATE",
+            label = "Slate",
+            wash = if (isHighContrast) Color(0x45688EB3) else Color(0x385B7FA1),
+            pen = Color(0xFF8FB0CF),
+            swatch = Color(0xFF799BBD),
+        ),
+        "ROSE" to HighlightPigment(
+            key = "ROSE",
+            label = "Rose",
+            wash = if (isHighContrast) Color(0x45BA6F6F) else Color(0x38A66060),
+            pen = Color(0xFFD48B8B),
+            swatch = Color(0xFFC47A7A),
+        ),
+    )
+
+    private val lightRibbons = mapOf(
+        "CRIMSON" to Color(0xFF8A3B2C),
+        "INDIGO" to Color(0xFF38506B),
+        "OLIVE" to Color(0xFF4F6644),
+        "OCHRE" to Color(0xFF8C6625),
+    )
+
+    private val darkRibbons = mapOf(
+        "CRIMSON" to Color(0xFFC97865),
+        "INDIGO" to Color(0xFF7D9BBA),
+        "OLIVE" to Color(0xFF8CA67E),
+        "OCHRE" to Color(0xFFCFA65B),
+    )
+
+    val WarmCream = BsbPalette(
+        theme = ReadingTheme.WARM_CREAM,
+        isDark = false,
+        paper = Color(0xFFF6F1E6),          // Natural uncoated archival paper (never #FFFFFF)
+        surface = Color(0xFFEDE6D6),
+        surfaceSubtle = Color(0xFFF1EBDD),
+        ink = Color(0xFF231F1A),            // Deep warm carbon ink (never harsh #000000)
+        inkSecondary = Color(0xFF665D50),
+        inkMuted = Color(0xFF8A8070),
+        hairline = Color(0xFFDAD0BC),
+        accent = Color(0xFF8A3B2C),         // Muted archival rubric vermilion (contrast > 6.5:1)
+        accentSubtle = Color(0x1F8A3B2C),
+        selectionBg = Color(0x388A3B2C),
+        spineShadow = Color(0x16231F1A),
+        highlights = lightHighlights(false),
+        ribbonColors = lightRibbons,
+    )
+
+    val MutedStone = BsbPalette(
+        theme = ReadingTheme.MUTED_STONE,
+        isDark = false,
+        paper = Color(0xFFE4E2DC),          // Dim-room stone paper
+        surface = Color(0xFFD9D6CE),
+        surfaceSubtle = Color(0xFFDFDDD6),
+        ink = Color(0xFF22211E),
+        inkSecondary = Color(0xFF5A5751),
+        inkMuted = Color(0xFF7A7770),
+        hairline = Color(0xFFC4C0B7),
+        accent = Color(0xFF7B3528),
+        accentSubtle = Color(0x1F7B3528),
+        selectionBg = Color(0x387B3528),
+        spineShadow = Color(0x1822211E),
+        highlights = lightHighlights(false),
+        ribbonColors = lightRibbons,
+    )
+
+    val SoftCharcoal = BsbPalette(
+        theme = ReadingTheme.SOFT_CHARCOAL,
+        isDark = true,
+        paper = Color(0xFF1B1A18),          // Calm low-halation charcoal
+        surface = Color(0xFF24221F),
+        surfaceSubtle = Color(0xFF201E1C),
+        ink = Color(0xFFE5DEC9),            // Warm off-white ink
+        inkSecondary = Color(0xFFA39B8B),
+        inkMuted = Color(0xFF787164),
+        hairline = Color(0xFF34312C),
+        accent = Color(0xFFCD7C68),         // Soft vermilion contrast > 5.8:1
+        accentSubtle = Color(0x26CD7C68),
+        selectionBg = Color(0x3DCD7C68),
+        spineShadow = Color(0x30000000),
+        highlights = darkHighlights(false),
+        ribbonColors = darkRibbons,
+    )
+
+    val AmoledDark = BsbPalette(
+        theme = ReadingTheme.AMOLED_DARK,
+        isDark = true,
+        paper = Color(0xFF060606),          // True dark OLED with warm ink to avoid halation
+        surface = Color(0xFF131211),
+        surfaceSubtle = Color(0xFF0E0D0C),
+        ink = Color(0xFFDDD5C4),
+        inkSecondary = Color(0xFF968E80),
+        inkMuted = Color(0xFF6B655B),
+        hairline = Color(0xFF252320),
+        accent = Color(0xFFCC7C68),
+        accentSubtle = Color(0x26CC7C68),
+        selectionBg = Color(0x3DCC7C68),
+        spineShadow = Color(0x40000000),
+        highlights = darkHighlights(false),
+        ribbonColors = darkRibbons,
+    )
+
+    // WCAG AAA (>= 7:1 contrast for ink, secondary text, and accent) — Rule 10
+    val HighContrastLight = BsbPalette(
+        theme = ReadingTheme.HIGH_CONTRAST_LIGHT,
+        isDark = false,
+        paper = Color(0xFFFAF9F5),
+        surface = Color(0xFFECEAE2),
+        surfaceSubtle = Color(0xFFF3F1EA),
+        ink = Color(0xFF0D0C0A),            // > 18:1 contrast
+        inkSecondary = Color(0xFF2C2A26),   // > 13:1 contrast
+        inkMuted = Color(0xFF47443E),       // > 9:1 contrast
+        hairline = Color(0xFF8C887E),
+        accent = Color(0xFF781E12),         // > 8.9:1 contrast
+        accentSubtle = Color(0x24781E12),
+        selectionBg = Color(0x3D781E12),
+        spineShadow = Color(0x200D0C0A),
+        highlights = lightHighlights(true),
+        ribbonColors = lightRibbons,
+    )
+
+    val HighContrastDark = BsbPalette(
+        theme = ReadingTheme.HIGH_CONTRAST_DARK,
+        isDark = true,
+        paper = Color(0xFF050505),
+        surface = Color(0xFF161513),
+        surfaceSubtle = Color(0xFF100F0E),
+        ink = Color(0xFFF7F4EC),            // > 18:1 contrast
+        inkSecondary = Color(0xFFD4CEC0),   // > 12.5:1 contrast
+        inkMuted = Color(0xFFB5AEA0),       // > 9:1 contrast
+        hairline = Color(0xFF5E5A52),
+        accent = Color(0xFFF29680),         // > 9.1:1 contrast
+        accentSubtle = Color(0x2BF29680),
+        selectionBg = Color(0x45F29680),
+        spineShadow = Color(0x45000000),
+        highlights = darkHighlights(true),
+        ribbonColors = darkRibbons,
+    )
+
+    fun forTheme(theme: ReadingTheme): BsbPalette = when (theme) {
+        ReadingTheme.WARM_CREAM -> WarmCream
+        ReadingTheme.MUTED_STONE -> MutedStone
+        ReadingTheme.SOFT_CHARCOAL -> SoftCharcoal
+        ReadingTheme.AMOLED_DARK -> AmoledDark
+        ReadingTheme.HIGH_CONTRAST_LIGHT -> HighContrastLight
+        ReadingTheme.HIGH_CONTRAST_DARK -> HighContrastDark
+    }
+}
+
+@OptIn(ExperimentalTextApi::class)
+object BsbFonts {
+    val literata: FontFamily by lazy {
+        FontFamily(
+            Font(
+                resId = R.font.literata_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(
+                    FontVariation.weight(400),
+                    FontVariation.opticalSizing(18.sp),
+                ),
+            ),
+            Font(
+                resId = R.font.literata_variable,
+                weight = FontWeight.Medium,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(
+                    FontVariation.weight(500),
+                    FontVariation.opticalSizing(18.sp),
+                ),
+            ),
+            Font(
+                resId = R.font.literata_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(
+                    FontVariation.weight(600),
+                    FontVariation.opticalSizing(18.sp),
+                ),
+            ),
+            Font(
+                resId = R.font.literata_variable,
+                weight = FontWeight.Bold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(
+                    FontVariation.weight(700),
+                    FontVariation.opticalSizing(18.sp),
+                ),
+            ),
+            Font(
+                resId = R.font.literata_italic_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(
+                    FontVariation.weight(400),
+                    FontVariation.opticalSizing(18.sp),
+                ),
+            ),
+            Font(
+                resId = R.font.literata_italic_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(
+                    FontVariation.weight(600),
+                    FontVariation.opticalSizing(18.sp),
+                ),
+            ),
+        )
+    }
+
+    val ebGaramond: FontFamily by lazy {
+        FontFamily(
+            Font(
+                resId = R.font.eb_garamond_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+            ),
+            Font(
+                resId = R.font.eb_garamond_variable,
+                weight = FontWeight.Medium,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+            ),
+            Font(
+                resId = R.font.eb_garamond_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+            ),
+            Font(
+                resId = R.font.eb_garamond_variable,
+                weight = FontWeight.Bold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+            ),
+            Font(
+                resId = R.font.eb_garamond_italic_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+            ),
+            Font(
+                resId = R.font.eb_garamond_italic_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+            ),
+        )
+    }
+
+    val atkinsonNext: FontFamily by lazy {
+        FontFamily(
+            Font(
+                resId = R.font.atkinson_next_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+            ),
+            Font(
+                resId = R.font.atkinson_next_variable,
+                weight = FontWeight.Medium,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+            ),
+            Font(
+                resId = R.font.atkinson_next_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+            ),
+            Font(
+                resId = R.font.atkinson_next_variable,
+                weight = FontWeight.Bold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+            ),
+            Font(
+                resId = R.font.atkinson_next_italic_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+            ),
+            Font(
+                resId = R.font.atkinson_next_italic_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+            ),
+        )
+    }
+
+    val frankRuhlHebrew: FontFamily by lazy {
+        FontFamily(
+            Font(
+                resId = R.font.frank_ruhl_libre_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+            ),
+            Font(
+                resId = R.font.frank_ruhl_libre_variable,
+                weight = FontWeight.Medium,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+            ),
+            Font(
+                resId = R.font.frank_ruhl_libre_variable,
+                weight = FontWeight.Bold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+            ),
+        )
+    }
+
+    fun forChoice(choice: FontChoice): FontFamily = when (choice) {
+        FontChoice.LITERATA -> literata
+        FontChoice.EB_GARAMOND -> ebGaramond
+        FontChoice.ATKINSON_HYPERLEGIBLE -> atkinsonNext
+    }
+
+    fun supportsSmallCapsFeature(choice: FontChoice): Boolean =
+        choice == FontChoice.LITERATA || choice == FontChoice.EB_GARAMOND
+}
+
+val LocalBsbPalette = staticCompositionLocalOf { BsbPalettes.WarmCream }
+val LocalInstantCutMotion = staticCompositionLocalOf { false }
+
+@Composable
+fun BsbAppTheme(
+    settings: ReaderSettings,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
+
+    val systemHighContrast = remember(context) {
+        runCatching {
+            Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1
+        }.getOrDefault(false)
+    }
+
+    val systemReducedMotion = remember(context) {
+        val animatorsDisabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            !ValueAnimator.areAnimatorsEnabled()
+        } else {
+            false
+        }
+        val scaleZero = runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+        animatorsDisabled || scaleZero
+    }
+
+    val resolvedTheme = when {
+        systemHighContrast -> if (systemDark || settings.theme.isDark) {
+            ReadingTheme.HIGH_CONTRAST_DARK
+        } else {
+            ReadingTheme.HIGH_CONTRAST_LIGHT
+        }
+        settings.followSystemTheme -> if (systemDark) {
+            settings.preferredDarkTheme
+        } else {
+            settings.preferredLightTheme
+        }
+        else -> settings.theme
+    }
+
+    val palette = BsbPalettes.forTheme(resolvedTheme)
+    val instantCut = settings.eInkMode || systemReducedMotion
+
+    val colorScheme = if (palette.isDark) {
+        darkColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.paper,
+            background = palette.paper,
+            onBackground = palette.ink,
+            surface = palette.surface,
+            onSurface = palette.ink,
+            surfaceVariant = palette.surfaceSubtle,
+            onSurfaceVariant = palette.inkSecondary,
+            outline = palette.hairline,
+            outlineVariant = palette.hairline,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.paper,
+            background = palette.paper,
+            onBackground = palette.ink,
+            surface = palette.surface,
+            onSurface = palette.ink,
+            surfaceVariant = palette.surfaceSubtle,
+            onSurfaceVariant = palette.inkSecondary,
+            outline = palette.hairline,
+            outlineVariant = palette.hairline,
+        )
+    }
+
+    val uiFont = BsbFonts.forChoice(settings.fontChoice)
+    val baseTypo = Typography()
+    val typography = remember(uiFont) {
+        Typography(
+            displayLarge = baseTypo.displayLarge.copy(fontFamily = uiFont),
+            displayMedium = baseTypo.displayMedium.copy(fontFamily = uiFont),
+            headlineLarge = baseTypo.headlineLarge.copy(fontFamily = uiFont),
+            headlineMedium = baseTypo.headlineMedium.copy(fontFamily = uiFont),
+            headlineSmall = baseTypo.headlineSmall.copy(fontFamily = uiFont),
+            titleLarge = baseTypo.titleLarge.copy(fontFamily = uiFont),
+            titleMedium = baseTypo.titleMedium.copy(fontFamily = uiFont),
+            titleSmall = baseTypo.titleSmall.copy(fontFamily = uiFont),
+            bodyLarge = baseTypo.bodyLarge.copy(fontFamily = uiFont),
+            bodyMedium = baseTypo.bodyMedium.copy(fontFamily = uiFont),
+            bodySmall = baseTypo.bodySmall.copy(fontFamily = uiFont),
+            labelLarge = baseTypo.labelLarge.copy(fontFamily = uiFont),
+            labelMedium = baseTypo.labelMedium.copy(fontFamily = uiFont),
+            labelSmall = baseTypo.labelSmall.copy(fontFamily = uiFont),
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalBsbPalette provides palette,
+        LocalInstantCutMotion provides instantCut,
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = typography,
+            content = content,
+        )
+    }
+}

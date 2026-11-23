@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Archival open book emblem with quiet crimson ribbon -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,34 C36,34 45,35.5 54,40 C63,35.5 72,34 79,34 L79,71 C72,71 63,72.5 54,77 C45,72.5 36,71 29,71 Z"
+        android:strokeWidth="2.8"
+        android:strokeColor="#2C2620"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,40 L54,77"
+        android:strokeWidth="2.4"
+        android:strokeColor="#2C2620"
+        android:strokeLineCap="round" />
+    <!-- Subtle typographic text lines on left page -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M35,45 L47,47 M35,52 L47,54 M35,59 L45,61"
+        android:strokeWidth="1.6"
+        android:strokeColor="#7A6E5E"
+        android:strokeLineCap="round" />
+    <!-- Subtle typographic text lines on right page -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M61,47 L73,45 M61,54 L73,52 M61,61 L71,59"
+        android:strokeWidth="1.6"
+        android:strokeColor="#7A6E5E"
+        android:strokeLineCap="round" />
+    <!-- Archival rubric bookmark ribbon -->
+    <path
+        android:fillColor="#8A3B2C"
+        android:pathData="M62,36 L67.5,35.3 L67.5,57 L64.75,54 L62,57 Z" />
+</vector>

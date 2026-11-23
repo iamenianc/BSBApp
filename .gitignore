@@ -40,9 +40,10 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Keystore files (keep signing keys out of version control)
+# Keystore files & local signing credentials (keep signing keys out of version control)
 *.jks
 *.keystore
+keystore.properties
 
 # Android Studio / Gradle cache & profiling
 *.hprof
