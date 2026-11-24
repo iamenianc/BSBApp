@@ -112,7 +112,7 @@ fun SearchScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -152,7 +152,7 @@ fun SearchScreen(
                 if (state.query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clickable { viewModel.onQueryChanged("") },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -323,6 +323,51 @@ fun SearchScreen(
                         ),
                     )
                 }
+            } else if (state.hasSearched && state.results.isEmpty() && state.parsedReference == null) {
+                val hasActiveFilters = state.selectedBookId != null ||
+                    state.scope != SearchScopeFilter.ALL ||
+                    state.selectedGenre != null ||
+                    state.caseSensitive
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    BasicText(
+                        text = "No matching verses found.",
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.ink),
+                    )
+                    BasicText(
+                        text = if (hasActiveFilters) {
+                            "Try broadening your active scope, genre, or LORD Case filters."
+                        } else {
+                            "Try a shorter word stem or check spelling."
+                        },
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, lineHeight = 20.sp, color = palette.inkSecondary),
+                    )
+                    if (hasActiveFilters) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.accentSubtle)
+                                .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    viewModel.setScope(SearchScopeFilter.ALL)
+                                    if (state.selectedGenre != null) viewModel.setGenre(state.selectedGenre!!)
+                                    if (state.caseSensitive) viewModel.toggleCaseSensitive()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = "Clear filters",
+                                style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.accent),
+                            )
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -405,12 +450,12 @@ private fun FilterChip(
     val palette = LocalBsbPalette.current
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = 34.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(if (active) palette.accent else palette.paper)
             .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(

@@ -76,6 +76,7 @@ object ScriptureAnnotatedBuilder {
         sliceStart: Int = 0,
         sliceEnd: Int = block.text.length,
         segmentWordOffset: (VerseSegmentEntity) -> Int = { 0 },
+        leadInSmallCaps: Boolean = false,
     ): BuiltBlockText {
         val raw = block.text
         val clampedStart = sliceStart.coerceIn(0, raw.length)
@@ -111,11 +112,11 @@ object ScriptureAnnotatedBuilder {
                     append(label)
                     addStyle(
                         SpanStyle(
-                            fontSize = 0.68.em,
-                            baselineShift = BaselineShift.Superscript,
+                            fontSize = 0.64.em,
+                            baselineShift = BaselineShift(0.30f),
                             color = palette.inkMuted,
                             fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "lnum",
+                            fontFeatureSettings = BsbFonts.liningNumeralFeatureSettings(fontChoice),
                         ),
                         start = startPos,
                         end = length,
@@ -163,17 +164,20 @@ object ScriptureAnnotatedBuilder {
                             if (supportsSmcp) {
                                 addStyle(
                                     SpanStyle(
-                                        fontFeatureSettings = "c2sc",
+                                        fontFeatureSettings = BsbFonts.smallCapsFromCapsFeatureSettings(fontChoice),
                                         letterSpacing = 0.03.em,
                                     ),
                                     tailStart,
                                     e,
                                 )
                             } else {
+                                // Optical weight compensation on variable-weight Atkinson Hyperlegible Next:
+                                // 0.84x size paired with FontWeight.Medium (500) matches surrounding Regular (400) stem weight.
                                 addStyle(
                                     SpanStyle(
-                                        fontSize = 0.80.em,
-                                        letterSpacing = 0.04.em,
+                                        fontSize = 0.84.em,
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.05.em,
                                     ),
                                     tailStart,
                                     e,
@@ -183,6 +187,58 @@ object ScriptureAnnotatedBuilder {
                     }
                     "add", "tl", "qs" -> {
                         addStyle(SpanStyle(fontStyle = FontStyle.Italic), s, e)
+                    }
+                }
+            }
+
+            // 1b. Classical small-caps 2-3 word lead-in immediately following a serif Drop Cap
+            if (leadInSmallCaps && supportsSmcp && clampedStart == 0 && effectiveStart < clampedEnd) {
+                val maxLeadRaw = (effectiveStart + 24).coerceAtMost(clampedEnd)
+                var wordsSeen = 0
+                var inWord = false
+                var leadRawEnd = effectiveStart
+                for (i in effectiveStart until maxLeadRaw) {
+                    val ch = raw[i]
+                    if (ch in ".,;:!?—–”)\n") {
+                        break
+                    }
+                    if (ch.isWhitespace()) {
+                        if (inWord) {
+                            wordsSeen++
+                            inWord = false
+                            if (wordsSeen >= 3) break
+                        }
+                    } else {
+                        inWord = true
+                    }
+                    leadRawEnd = i + 1
+                }
+                while (leadRawEnd > effectiveStart && raw[leadRawEnd - 1].isWhitespace()) {
+                    leadRawEnd--
+                }
+                if (leadRawEnd > effectiveStart) {
+                    // Split around any `nd` spans so LORD/GOD retains its own c2sc styling cleanly
+                    val ndRanges = inlineSpans
+                        .filter { it.style == "nd" && it.endChar > effectiveStart && it.startChar < leadRawEnd }
+                        .sortedBy { it.startChar }
+                    var cursor = effectiveStart
+                    val leadStyle = SpanStyle(
+                        fontFeatureSettings = BsbFonts.smallCapsFeatureSettings(fontChoice),
+                        letterSpacing = 0.04.em,
+                    )
+                    for (nd in ndRanges) {
+                        val segEnd = nd.startChar.coerceIn(cursor, leadRawEnd)
+                        if (segEnd > cursor) {
+                            val rs = mapPos(cursor)
+                            val re = mapPos(segEnd)
+                            if (re > rs) addStyle(leadStyle, rs, re)
+                        }
+                        cursor = nd.endChar.coerceAtLeast(cursor)
+                    }
+                    if (cursor < leadRawEnd) {
+                        val rs = mapPos(cursor)
+                        val re = mapPos(leadRawEnd)
+                        if (re > rs) addStyle(leadStyle, rs, re)
                     }
                 }
             }

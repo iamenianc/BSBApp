@@ -458,4 +458,107 @@ object EditorialIcons {
             }
         }
     }
+
+    /** Classical Aa typographic monogram for the Display settings dock button. */
+    val TypographyAa: ImageVector by lazy {
+        icon("TypographyAa") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Capital A
+                moveTo(3.5f, 18.5f)
+                lineTo(8.5f, 5.5f)
+                lineTo(13.5f, 18.5f)
+                moveTo(5.2f, 14.2f)
+                horizontalLineTo(11.8f)
+                // Lowercase a
+                moveTo(15.6f, 11.6f)
+                curveTo(16.4f, 10.6f, 19.6f, 10.4f, 19.8f, 12.8f)
+                verticalLineTo(18.5f)
+                moveTo(19.8f, 14.5f)
+                horizontalLineTo(16.8f)
+                curveTo(14.8f, 14.5f, 14.6f, 18.5f, 17.2f, 18.5f)
+                curveTo(18.5f, 18.5f, 19.3f, 17.8f, 19.8f, 17.0f)
+            }
+        }
+    }
+
+    /** Distinct folded-corner bookmark tag (visually separate from reading Ribbon). */
+    val Bookmark: ImageVector by lazy {
+        icon("Bookmark") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5.5f, 4.5f)
+                horizontalLineTo(18.5f)
+                verticalLineTo(19.5f)
+                lineTo(12f, 15.5f)
+                lineTo(5.5f, 19.5f)
+                close()
+                moveTo(9f, 9f)
+                horizontalLineTo(15f)
+            }
+        }
+    }
+
+    /** Opening & closing quotation marks for copy-format toggle. */
+    val QuoteFormat: ImageVector by lazy {
+        icon("QuoteFormat") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(9.5f, 7.5f)
+                curveTo(6.5f, 7.5f, 5f, 9.8f, 5f, 12.8f)
+                verticalLineTo(16.5f)
+                horizontalLineTo(9.5f)
+                verticalLineTo(12f)
+                horizontalLineTo(6.5f)
+                moveTo(18.5f, 7.5f)
+                curveTo(15.5f, 7.5f, 14f, 9.8f, 14f, 12.8f)
+                verticalLineTo(16.5f)
+                horizontalLineTo(18.5f)
+                verticalLineTo(12f)
+                horizontalLineTo(15.5f)
+            }
+        }
+    }
+
+    val ChevronUp: ImageVector by lazy {
+        icon("ChevronUp") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 14.5f)
+                lineTo(12f, 8.5f)
+                lineTo(18f, 14.5f)
+            }
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        icon("ChevronDown") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 9.5f)
+                lineTo(12f, 15.5f)
+                lineTo(18f, 9.5f)
+            }
+        }
+    }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -30,10 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -86,14 +89,14 @@ fun ColophonScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .defaultMinSize(minHeight = 56.dp)
                 .background(palette.surface)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
@@ -102,6 +105,8 @@ fun ColophonScreen(
             Spacer(Modifier.width(4.dp))
             BasicText(
                 text = "Colophon",
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 style = TextStyle(fontFamily = fontFamily, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = palette.ink),
             )
         }
@@ -171,10 +176,12 @@ fun ColophonScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
                             .background(palette.surfaceSubtle)
-                            .border(1.dp, palette.hairline)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
                             .clickable { expandedLicense = if (isOpen) null else assetPath }
-                            .padding(12.dp)
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -4,10 +4,12 @@ import androidx.compose.ui.unit.dp
 import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
 import com.bsbapp.data.bible.VerseId
+import com.bsbapp.data.bible.VerseSegmentEntity
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.repository.BookContent
 import com.bsbapp.data.user.NoteEntity
 import com.bsbapp.ui.reader.BookPaginator
+import com.bsbapp.ui.reader.FallbackPageMeasurer
 import com.bsbapp.ui.reader.ReaderTypographyMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,7 +56,10 @@ class BookPaginatorTest {
         hasCrossRefs = 0,
     )
 
-    private fun syntheticBook(blocks: List<BlockEntity>): BookContent = BookContent(
+    private fun syntheticBook(
+        blocks: List<BlockEntity>,
+        segmentsByBlock: Map<Int, List<VerseSegmentEntity>> = emptyMap(),
+    ): BookContent = BookContent(
         book = BookEntity(
             id = 19,
             code = "PSA",
@@ -66,7 +71,7 @@ class BookPaginatorTest {
             mt1 = "The Book of",
             mt2 = "Psalms",
             testament = "OT",
-            genre = "Poetry",
+            genre = "Poetry & Wisdom",
             protestantOrder = 19,
             tanakhOrder = 25,
             tanakhSection = "Ketuvim",
@@ -75,7 +80,7 @@ class BookPaginatorTest {
         ),
         chapters = emptyList(),
         blocks = blocks,
-        segmentsByBlock = emptyMap(),
+        segmentsByBlock = segmentsByBlock,
         segmentCountByVerse = emptyMap(),
         spansByBlock = emptyMap(),
         footnotesByBlock = emptyMap(),
@@ -227,5 +232,58 @@ class BookPaginatorTest {
         val smallH = BookPaginator.estimateBookHeaderHeightDp(content.book, ReaderSettings(fontSizeSp = 14f))
         val largeH = BookPaginator.estimateBookHeaderHeightDp(content.book, ReaderSettings(fontSizeSp = 26f))
         assertTrue("Header height should scale dynamically ($largeH > $smallH)", largeH > smallH * 1.4f)
+    }
+
+    @Test
+    fun sliceAwareVerseRangesAndCrossPagePrecedingBlockAreExact() {
+        // Multi-verse paragraph (verses 1..9) that slices across 2 pages
+        val verseText = "Grace and peace be multiplied to you through the knowledge of God and of Jesus our Lord. "
+        val fullText = verseText.repeat(9)
+        val segs = (1..9).map { v ->
+            val s = (v - 1) * verseText.length
+            VerseSegmentEntity(
+                id = v,
+                blockId = 1,
+                bookId = 61,
+                chapterNumber = 1,
+                verseNumber = v,
+                segmentIndex = 0,
+                startChar = s,
+                endChar = s + verseText.length,
+            )
+        }
+        val blocks = listOf(
+            block(id = 1, chapter = 1, style = "p", text = fullText, startVerse = 1, endVerse = 9),
+            block(id = 2, chapter = 1, style = "s1", text = "Confirming Your Calling", startVerse = 10, endVerse = 10, isHeading = 1),
+            block(id = 3, chapter = 1, style = "p", text = "Therefore, brothers, be all the more eager to make your calling and election sure.", startVerse = 10, endVerse = 10),
+        )
+        val content = syntheticBook(blocks, segmentsByBlock = mapOf(1 to segs))
+        val cal = BookPaginator.defaultCalibratedMetrics(content.book, defaultSettings, defaultMetrics)
+        val res = BookPaginator.paginateFullBookSync(
+            content = content,
+            settings = defaultSettings,
+            metrics = defaultMetrics,
+            calibrated = cal,
+            bookNotes = emptyList(),
+            expandedNoteIds = emptySet(),
+            columnWidthDp = 320f,
+            pageHeightDp = 420f,
+            narrowPortrait = true,
+            anchorBlockId = 1,
+            anchorCharOffset = verseText.length * 6,
+            measurer = FallbackPageMeasurer(cal),
+        )
+        assertTrue("Expected >= 2 pages", res.pages.size >= 2)
+        // Page 1 must NOT falsely claim 1:1-9 if sliced mid-paragraph
+        val p0 = res.pages[0]
+        val p1 = res.pages[1]
+        assertEquals(1, p0.startVerse)
+        assertTrue("Page 1 endVerse (${p0.endVerse}) should be < 9", p0.endVerse < 9)
+        assertTrue("Page 2 startVerse (${p1.startVerse}) should continue near Page 1 endVerse (${p0.endVerse})", p1.startVerse >= p0.endVerse)
+        // Anchoring to charOffset inside verse 7 lands on page 2, not page 1
+        assertTrue("Expected anchoredPageIndex >= 1 for charOffset in verse 7", res.anchoredPageIndex >= 1)
+        // Cross-page precedingBlock preserves the s1 heading before block 3
+        val blk3Slice = res.pages.flatMap { it.slices }.first { it.block.id == 3 }
+        assertEquals("s1", blk3Slice.precedingBlock?.style)
     }
 }

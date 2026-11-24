@@ -7,13 +7,17 @@ import com.bsbapp.data.bible.BookEntity
 import com.bsbapp.data.bible.FootnoteEntity
 import com.bsbapp.data.bible.VerseId
 import com.bsbapp.data.prefs.CanonOrder
+import com.bsbapp.data.prefs.ChapterNumeralStyle
 import com.bsbapp.data.prefs.CopyFormat
 import com.bsbapp.data.prefs.FontChoice
 import com.bsbapp.data.prefs.LastReadPosition
+import com.bsbapp.data.prefs.PageTapMode
+import com.bsbapp.data.prefs.ReaderBounds
 import com.bsbapp.data.prefs.ReaderPreferencesRepository
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingMode
 import com.bsbapp.data.prefs.ReadingTheme
+import kotlin.math.roundToInt
 import com.bsbapp.data.repository.AnnotationAnchorResolver
 import com.bsbapp.data.repository.BibleRepository
 import com.bsbapp.data.repository.BookContent
@@ -92,6 +96,18 @@ data class ReferenceSheetState(
     val omittedVerseNotice: String? = null,
 )
 
+sealed interface ReaderUndoAction {
+    val message: String
+    data class DeletedHighlight(
+        val highlight: HighlightEntity,
+        override val message: String = "Removed highlight",
+    ) : ReaderUndoAction
+    data class DeletedNote(
+        val note: NoteEntity,
+        override val message: String = "Removed margin note",
+    ) : ReaderUndoAction
+}
+
 data class NoteEditorState(
     val existingNoteId: Long = 0L,
     val bookId: Int,
@@ -104,8 +120,11 @@ data class NoteEditorState(
     val exactQuote: String,
     val suffixQuote: String,
     val body: String,
+    val initialBody: String = body,
     val existingNotesCountOnVerse: Int = 0,
-)
+) {
+    val hasUnsavedChanges: Boolean get() = body.trim() != initialBody.trim()
+}
 
 data class ReaderUiState(
     val isReady: Boolean = false,
@@ -116,9 +135,11 @@ data class ReaderUiState(
     val currentVerse: Int = 1,
     val currentBlockId: Int = 0,
     val currentBlockScrollFraction: Float = 0f,
+    val currentCharOffset: Int = 0,
     val scrollRequestNonce: Long = 0L,
     val targetBlockIndex: Int = 0,
     val targetScrollFraction: Float = 0f,
+    val targetCharOffset: Int = 0,
     val chromeVisible: Boolean = false,
     val versePeek: VersePeekCue? = null,
     val arrivalHighlightVerse: Pair<Int, Int>? = null,
@@ -132,6 +153,7 @@ data class ReaderUiState(
     val noteEditor: NoteEditorState? = null,
     val displaySheetVisible: Boolean = false,
     val transientMessage: String? = null,
+    val pendingUndo: ReaderUndoAction? = null,
 ) {
     val currentBook: BookEntity? get() = bookContent?.book
     val returnPoint: JumpReturnPoint? get() = backStack.lastOrNull()
@@ -155,6 +177,7 @@ class ReaderViewModel(
     private var peekDismissJob: Job? = null
     private var arrivalPulseJob: Job? = null
     private var messageDismissJob: Job? = null
+    private var undoDismissJob: Job? = null
     private var persistPositionJob: Job? = null
 
     init {
@@ -183,6 +206,7 @@ class ReaderViewModel(
                 highlightArrival = false,
                 restoreBlockId = initialSettings.lastRead.blockId,
                 restoreScrollFraction = initialSettings.lastRead.blockScrollFraction,
+                restoreCharOffset = initialSettings.lastRead.charOffset,
             )
 
             prefsRepo.settingsFlow.collectLatest { updated ->
@@ -265,6 +289,19 @@ class ReaderViewModel(
         }
     }
 
+    fun navigateAdjacentChapter(delta: Int) {
+        val state = _uiState.value
+        val book = state.currentBook ?: return
+        val nextCh = state.currentChapter + delta
+        when {
+            nextCh in 1..book.chapterCount -> {
+                jumpToPassage(book.id, nextCh, 1, pushBackStack = false)
+            }
+            nextCh < 1 -> navigateAdjacentBook(-1, openAtBookEnd = false)
+            else -> navigateAdjacentBook(1, openAtBookEnd = false)
+        }
+    }
+
     private suspend fun openPassageInternal(
         bookId: Int,
         chapterNumber: Int,
@@ -274,6 +311,7 @@ class ReaderViewModel(
         highlightArrival: Boolean,
         restoreBlockId: Int = 0,
         restoreScrollFraction: Float = 0f,
+        restoreCharOffset: Int = 0,
         openAtBookEnd: Boolean = false,
     ) {
         val current = _uiState.value
@@ -330,6 +368,13 @@ class ReaderViewModel(
             } else 0f
         }
         val targetBlockId = targetBlock?.id ?: 0
+        val computedCharOffset = when {
+            restoreBlockId > 0 && restoreCharOffset > 0 && targetBlock != null ->
+                restoreCharOffset.coerceIn(0, targetBlock.text.length)
+            targetBlock != null && clampedVerse > 1 ->
+                content.segmentsByBlock[targetBlock.id]?.firstOrNull { it.verseNumber == clampedVerse }?.startChar ?: 0
+            else -> 0
+        }
 
         if (current.bookContent?.book?.id != content.book.id) {
             observeAnnotationsForBook(content.book.id)
@@ -349,8 +394,10 @@ class ReaderViewModel(
                 currentVerse = clampedVerse,
                 currentBlockId = targetBlockId,
                 currentBlockScrollFraction = computedFraction,
+                currentCharOffset = computedCharOffset,
                 targetBlockIndex = targetIdx,
                 targetScrollFraction = computedFraction,
+                targetCharOffset = computedCharOffset,
                 scrollRequestNonce = it.scrollRequestNonce + 1L,
                 backStack = newStack,
                 chromeVisible = false,
@@ -381,6 +428,7 @@ class ReaderViewModel(
                 verseNumber = clampedVerse,
                 blockId = targetBlockId,
                 blockScrollFraction = computedFraction,
+                charOffset = computedCharOffset,
             )
         )
         userRepo.recordBookProgress(content.book.id, clampedChapter, clampedVerse)
@@ -411,15 +459,18 @@ class ReaderViewModel(
         blockId: Int,
         scrollFraction: Float = 0f,
         dissolveChrome: Boolean = true,
+        charOffset: Int = 0,
     ) {
         val book = _uiState.value.currentBook ?: return
         val clampedFrac = scrollFraction.coerceIn(0f, 0.98f)
+        val clampedChar = charOffset.coerceAtLeast(0)
         _uiState.update { state ->
             state.copy(
                 currentChapter = chapterNumber,
                 currentVerse = verseNumber.coerceAtLeast(1),
                 currentBlockId = blockId,
                 currentBlockScrollFraction = clampedFrac,
+                currentCharOffset = clampedChar,
                 chromeVisible = if (dissolveChrome) false else state.chromeVisible,
                 versePeek = if (dissolveChrome) null else state.versePeek,
             )
@@ -435,6 +486,7 @@ class ReaderViewModel(
                     verseNumber = verseNumber.coerceAtLeast(1),
                     blockId = blockId,
                     blockScrollFraction = clampedFrac,
+                    charOffset = clampedChar,
                 )
             )
             userRepo.recordBookProgress(book.id, chapterNumber, verseNumber.coerceAtLeast(1))
@@ -469,6 +521,80 @@ class ReaderViewModel(
 
     fun dismissDisplaySheet() {
         _uiState.update { it.copy(displaySheetVisible = false) }
+    }
+
+    /**
+     * Unified Center-Zone Tap Contract (Item #13):
+     * Tapping empty margin whitespace behaves identically to tapping Scripture text —
+     * dismissing any open overlay/chrome/peek/selection cleanly in one tap, or summoning
+     * BOTH the navigation chrome AND a contextual VersePeekCue for the active reading verse.
+     */
+    fun onMarginOrWhitespaceTapped() {
+        val state = _uiState.value
+        if (state.noteEditor != null) {
+            if (!state.noteEditor.hasUnsavedChanges) {
+                _uiState.update { it.copy(noteEditor = null) }
+            }
+            return
+        }
+        if (state.referenceSheet != null) {
+            _uiState.update { it.copy(referenceSheet = null) }
+            return
+        }
+        if (state.displaySheetVisible) {
+            _uiState.update { it.copy(displaySheetVisible = false) }
+            return
+        }
+        if (state.activeSelection != null) {
+            clearSelection()
+            return
+        }
+        if (state.chromeVisible || state.versePeek != null) {
+            peekDismissJob?.cancel()
+            _uiState.update { it.copy(chromeVisible = false, versePeek = null) }
+            return
+        }
+        val content = state.bookContent ?: return
+        val peek = buildPeekCue(content, state.currentChapter, state.currentVerse, state.currentBlockId)
+        peekDismissJob?.cancel()
+        _uiState.update {
+            it.copy(
+                chromeVisible = true,
+                versePeek = peek,
+            )
+        }
+    }
+
+    /**
+     * Returns true when [rawCharOffset] inside [block] lands on an existing highlight,
+     * allowing Rule 15 hit-target priority to edit the highlight instead of turning a page
+     * when opt-in edge-tap pagination is active.
+     */
+    fun hasHighlightAt(block: BlockEntity, rawCharOffset: Int): Boolean {
+        val state = _uiState.value
+        val content = state.bookContent ?: return false
+        if (state.bookHighlights.isEmpty()) return false
+        val segs = content.segmentsByBlock[block.id].orEmpty()
+        val tappedSeg = segs.firstOrNull { rawCharOffset in it.startChar..it.endChar } ?: return false
+        val segText = block.text.substring(
+            tappedSeg.startChar.coerceIn(0, block.text.length),
+            tappedSeg.endChar.coerceIn(0, block.text.length),
+        )
+        val localChar = (rawCharOffset - tappedSeg.startChar).coerceIn(0, segText.length)
+        val tappedWord = AnnotationAnchorResolver.findWordAtChar(segText, localChar)
+        val wholeWordIdx = if (tappedWord != null) {
+            content.wordOffsetForSegment(tappedSeg) + tappedWord.wordIndex
+        } else {
+            -1
+        }
+        val verseNum = tappedSeg.verseNumber
+        return state.bookHighlights.any { hl ->
+            hl.chapterNumber == block.chapterNumber && when {
+                hl.startVerse == hl.endVerse ->
+                    verseNum == hl.startVerse && wholeWordIdx >= 0 && wholeWordIdx in hl.startWordIdx..hl.endWordIdx
+                else -> verseNum in hl.startVerse..hl.endVerse
+            }
+        }
     }
 
     fun onVerseTapped(block: BlockEntity, rawCharOffset: Int) {
@@ -1214,7 +1340,7 @@ class ReaderViewModel(
             val startVid = VerseId.of(book.id, sel.chapterNumber, sel.startVerse)
             val endVid = VerseId.of(book.id, sel.chapterNumber, sel.endVerse)
             prefsRepo.updateLastHighlightStyle(styleKey)
-            userRepo.saveHighlight(
+            val savedId = userRepo.saveHighlight(
                 HighlightEntity(
                     id = sel.existingHighlightId ?: 0L,
                     verseId = startVid,
@@ -1229,17 +1355,31 @@ class ReaderViewModel(
                     createdAt = System.currentTimeMillis(),
                 )
             )
-            _uiState.update { it.copy(activeSelection = null) }
+            // Keep CompactSelectionBar open for live color/style adjustments or adding a note (Item #12)
+            _uiState.update { state ->
+                state.copy(
+                    activeSelection = state.activeSelection?.copy(
+                        existingHighlightId = if (savedId > 0L) savedId else sel.existingHighlightId,
+                        existingHighlightColorKey = colorKey,
+                        existingHighlightStyleKey = styleKey,
+                    )
+                )
+            }
             showMessage("Highlighted ${sel.formatVerseRange(book.shortName)}")
         }
     }
 
     fun removeSelectedHighlight() {
         val hlId = _uiState.value.activeSelection?.existingHighlightId ?: return
+        val deletedEntity = _uiState.value.bookHighlights.firstOrNull { it.id == hlId }
         viewModelScope.launch {
             userRepo.deleteHighlight(hlId)
             _uiState.update { it.copy(activeSelection = null) }
-            showMessage("Highlight removed")
+            if (deletedEntity != null) {
+                showUndoAction(ReaderUndoAction.DeletedHighlight(deletedEntity))
+            } else {
+                showMessage("Highlight removed")
+            }
         }
     }
 
@@ -1351,6 +1491,7 @@ class ReaderViewModel(
                 noteEditor = cur.copy(
                     existingNoteId = 0L,
                     body = "",
+                    initialBody = "",
                 )
             )
         }
@@ -1363,10 +1504,17 @@ class ReaderViewModel(
     fun saveActiveNote() {
         val editor = _uiState.value.noteEditor ?: return
         val trimmed = editor.body.trim()
+        val deletedEntity = if (trimmed.isEmpty() && editor.existingNoteId != 0L) {
+            _uiState.value.bookNotes.firstOrNull { it.id == editor.existingNoteId }
+        } else null
         viewModelScope.launch {
             if (trimmed.isEmpty() && editor.existingNoteId != 0L) {
                 userRepo.deleteNote(editor.existingNoteId)
-                showMessage("Margin note deleted")
+                if (deletedEntity != null) {
+                    showUndoAction(ReaderUndoAction.DeletedNote(deletedEntity))
+                } else {
+                    showMessage("Margin note deleted")
+                }
             } else if (trimmed.isNotEmpty()) {
                 val now = System.currentTimeMillis()
                 val savedId = userRepo.saveNote(
@@ -1392,11 +1540,49 @@ class ReaderViewModel(
     }
 
     fun deleteNote(noteId: Long) {
+        val deletedEntity = _uiState.value.bookNotes.firstOrNull { it.id == noteId }
         viewModelScope.launch {
             userRepo.deleteNote(noteId)
             _uiState.update { it.copy(noteEditor = null, expandedNoteIds = it.expandedNoteIds - noteId) }
-            showMessage("Margin note deleted")
+            if (deletedEntity != null) {
+                showUndoAction(ReaderUndoAction.DeletedNote(deletedEntity))
+            } else {
+                showMessage("Margin note deleted")
+            }
         }
+    }
+
+    private fun showUndoAction(action: ReaderUndoAction) {
+        messageDismissJob?.cancel()
+        undoDismissJob?.cancel()
+        _uiState.update { it.copy(transientMessage = null, pendingUndo = action) }
+        undoDismissJob = viewModelScope.launch {
+            delay(5000)
+            _uiState.update { it.copy(pendingUndo = null) }
+        }
+    }
+
+    fun undoLastDelete() {
+        val action = _uiState.value.pendingUndo ?: return
+        undoDismissJob?.cancel()
+        _uiState.update { it.copy(pendingUndo = null) }
+        viewModelScope.launch {
+            when (action) {
+                is ReaderUndoAction.DeletedHighlight -> {
+                    userRepo.restoreHighlight(action.highlight)
+                    showMessage("Highlight restored")
+                }
+                is ReaderUndoAction.DeletedNote -> {
+                    userRepo.restoreNote(action.note)
+                    showMessage("Margin note restored")
+                }
+            }
+        }
+    }
+
+    fun dismissUndo() {
+        undoDismissJob?.cancel()
+        _uiState.update { it.copy(pendingUndo = null) }
     }
 
     fun dismissNoteEditor() {
@@ -1459,16 +1645,19 @@ class ReaderViewModel(
 
     // Zero-I/O live in-memory previews during slider drags (committed to DataStore onValueChangeFinished — Polish #8)
     fun previewFontSize(sizeSp: Float) {
-        val clamped = sizeSp.coerceIn(14f, 30f)
-        _uiState.update { it.copy(settings = it.settings.copy(fontSizeSp = clamped)) }
+        val stepped = ((sizeSp / ReaderBounds.FONT_SIZE_STEP_SP).roundToInt() * ReaderBounds.FONT_SIZE_STEP_SP)
+            .coerceIn(ReaderBounds.MIN_FONT_SIZE_SP, ReaderBounds.MAX_FONT_SIZE_SP)
+        _uiState.update { it.copy(settings = it.settings.copy(fontSizeSp = stepped)) }
     }
     fun previewLineHeight(multiplier: Float) {
-        val clamped = multiplier.coerceIn(1.4f, 1.8f)
-        _uiState.update { it.copy(settings = it.settings.copy(lineHeightMultiplier = clamped)) }
+        val stepped = ((multiplier / ReaderBounds.LINE_HEIGHT_STEP).roundToInt() * ReaderBounds.LINE_HEIGHT_STEP)
+            .coerceIn(ReaderBounds.MIN_LINE_HEIGHT, ReaderBounds.MAX_LINE_HEIGHT)
+        _uiState.update { it.copy(settings = it.settings.copy(lineHeightMultiplier = stepped)) }
     }
     fun previewMarginScale(scale: Float) {
-        val clamped = scale.coerceIn(0.75f, 1.35f)
-        _uiState.update { it.copy(settings = it.settings.copy(marginScale = clamped)) }
+        val stepped = ((scale / ReaderBounds.MARGIN_SCALE_STEP).roundToInt() * ReaderBounds.MARGIN_SCALE_STEP)
+            .coerceIn(ReaderBounds.MIN_MARGIN_SCALE, ReaderBounds.MAX_MARGIN_SCALE)
+        _uiState.update { it.copy(settings = it.settings.copy(marginScale = stepped)) }
     }
     fun previewBrightnessOverride(value: Float) {
         _uiState.update { it.copy(settings = it.settings.copy(brightnessOverride = value)) }
@@ -1495,6 +1684,8 @@ class ReaderViewModel(
     fun updateCopyFormat(format: CopyFormat) = viewModelScope.launch { prefsRepo.updateCopyFormat(format) }
     fun updateKeepScreenAwake(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateKeepScreenAwake(enabled) }
     fun updateBrightnessOverride(value: Float) = viewModelScope.launch { prefsRepo.updateBrightnessOverride(value) }
+    fun updateChapterNumeralStyle(style: ChapterNumeralStyle) = viewModelScope.launch { prefsRepo.updateChapterNumeralStyle(style) }
+    fun updatePageTapMode(mode: PageTapMode) = viewModelScope.launch { prefsRepo.updatePageTapMode(mode) }
 
     fun showMessage(msg: String) {
         _uiState.update { it.copy(transientMessage = msg) }

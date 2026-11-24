@@ -26,6 +26,7 @@ import com.bsbapp.R
 import com.bsbapp.data.prefs.FontChoice
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingTheme
+import kotlin.math.roundToInt
 
 @Immutable
 data class HighlightPigment(
@@ -49,6 +50,7 @@ data class BsbPalette(
     val hairline: Color,
     val accent: Color,            // Single muted archival rubric accent (Rule 11)
     val accentSubtle: Color,
+    val onInkAccent: Color,       // WCAG AAA (>= 7:1) action color on inverse `ink` snackbars
     val selectionBg: Color,
     val spineShadow: Color,
     val highlights: Map<String, HighlightPigment>,
@@ -151,6 +153,7 @@ object BsbPalettes {
         hairline = Color(0xFFDAD0BC),
         accent = Color(0xFF8A3B2C),         // Muted archival rubric vermilion (contrast > 6.5:1)
         accentSubtle = Color(0x1F8A3B2C),
+        onInkAccent = Color(0xFFF0B69E),    // >= 9:1 contrast on WarmCream ink (#231F1A)
         selectionBg = Color(0x388A3B2C),
         spineShadow = Color(0x16231F1A),
         highlights = lightHighlights(false),
@@ -169,6 +172,7 @@ object BsbPalettes {
         hairline = Color(0xFFC4C0B7),
         accent = Color(0xFF7B3528),
         accentSubtle = Color(0x1F7B3528),
+        onInkAccent = Color(0xFFF0B69E),    // >= 9:1 contrast on MutedStone ink (#22211E)
         selectionBg = Color(0x387B3528),
         spineShadow = Color(0x1822211E),
         highlights = lightHighlights(false),
@@ -187,6 +191,7 @@ object BsbPalettes {
         hairline = Color(0xFF34312C),
         accent = Color(0xFFCD7C68),         // Soft vermilion contrast > 5.8:1
         accentSubtle = Color(0x26CD7C68),
+        onInkAccent = Color(0xFF6E1B0F),    // >= 8.4:1 contrast on SoftCharcoal ink (#E5DEC9)
         selectionBg = Color(0x3DCD7C68),
         spineShadow = Color(0x30000000),
         highlights = darkHighlights(false),
@@ -205,6 +210,7 @@ object BsbPalettes {
         hairline = Color(0xFF252320),
         accent = Color(0xFFCC7C68),
         accentSubtle = Color(0x26CC7C68),
+        onInkAccent = Color(0xFF63170C),    // >= 8.4:1 contrast on AmoledDark ink (#DDD5C4)
         selectionBg = Color(0x3DCC7C68),
         spineShadow = Color(0x40000000),
         highlights = darkHighlights(false),
@@ -224,6 +230,7 @@ object BsbPalettes {
         hairline = Color(0xFF8C887E),
         accent = Color(0xFF781E12),         // > 8.9:1 contrast
         accentSubtle = Color(0x24781E12),
+        onInkAccent = Color(0xFFF5BDA6),    // >= 11:1 contrast on HighContrastLight ink (#0D0C0A)
         selectionBg = Color(0x3D781E12),
         spineShadow = Color(0x200D0C0A),
         highlights = lightHighlights(true),
@@ -242,6 +249,7 @@ object BsbPalettes {
         hairline = Color(0xFF5E5A52),
         accent = Color(0xFFF29680),         // > 9.1:1 contrast
         accentSubtle = Color(0x2BF29680),
+        onInkAccent = Color(0xFF6E1B0F),    // >= 10:1 contrast on HighContrastDark ink (#F7F4EC)
         selectionBg = Color(0x45F29680),
         spineShadow = Color(0x45000000),
         highlights = darkHighlights(true),
@@ -424,14 +432,99 @@ object BsbFonts {
         )
     }
 
-    fun forChoice(choice: FontChoice): FontFamily = when (choice) {
-        FontChoice.LITERATA -> literata
+    private val literataOpszCache = java.util.concurrent.ConcurrentHashMap<Int, FontFamily>()
+
+    private fun buildLiterataFamily(opszSp: Int): FontFamily = FontFamily(
+        Font(
+            resId = R.font.literata_variable,
+            weight = FontWeight.Normal,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(400),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.literata_variable,
+            weight = FontWeight.Medium,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(500),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.literata_variable,
+            weight = FontWeight.SemiBold,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(600),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.literata_variable,
+            weight = FontWeight.Bold,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(700),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.literata_italic_variable,
+            weight = FontWeight.Normal,
+            style = FontStyle.Italic,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(400),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.literata_italic_variable,
+            weight = FontWeight.SemiBold,
+            style = FontStyle.Italic,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(600),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+    )
+
+    /**
+     * Dynamic Literata optical sizing (`opsz` 7..72) in cached buckets:
+     * 10sp (micro/running heads), 12..34sp (2sp body steps), 42sp (display titles & drop caps).
+     */
+    fun literataForOpticalSize(opticalSizeSp: Float): FontFamily {
+        val bucket = when {
+            opticalSizeSp <= 11f -> 10
+            opticalSizeSp >= 36f -> 42
+            else -> ((opticalSizeSp / 2f).roundToInt() * 2).coerceIn(12, 34)
+        }
+        return literataOpszCache.getOrPut(bucket) { buildLiterataFamily(bucket) }
+    }
+
+    fun forChoice(choice: FontChoice, opticalSizeSp: Float = 18f): FontFamily = when (choice) {
+        FontChoice.LITERATA -> literataForOpticalSize(opticalSizeSp)
         FontChoice.EB_GARAMOND -> ebGaramond
         FontChoice.ATKINSON_HYPERLEGIBLE -> atkinsonNext
     }
 
     fun supportsSmallCapsFeature(choice: FontChoice): Boolean =
         choice == FontChoice.LITERATA || choice == FontChoice.EB_GARAMOND
+
+    fun bodyFeatureSettings(choice: FontChoice): String = when (choice) {
+        FontChoice.LITERATA, FontChoice.EB_GARAMOND -> "onum, liga, kern"
+        FontChoice.ATKINSON_HYPERLEGIBLE -> "kern, liga"
+    }
+
+    fun smallCapsFromCapsFeatureSettings(choice: FontChoice): String =
+        if (supportsSmallCapsFeature(choice)) "c2sc, kern, liga" else "kern, liga"
+
+    fun smallCapsFeatureSettings(choice: FontChoice): String =
+        if (supportsSmallCapsFeature(choice)) "smcp, kern, liga" else "kern, liga"
+
+    fun liningNumeralFeatureSettings(choice: FontChoice): String = "lnum, kern"
 }
 
 val LocalBsbPalette = staticCompositionLocalOf { BsbPalettes.WarmCream }

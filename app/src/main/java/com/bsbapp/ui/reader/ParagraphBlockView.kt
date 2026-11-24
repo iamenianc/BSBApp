@@ -1,5 +1,8 @@
 package com.bsbapp.ui.reader
 
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -12,6 +15,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -42,7 +47,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
@@ -50,8 +59,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -59,10 +68,8 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +87,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
+import com.bsbapp.data.prefs.ChapterNumeralStyle
+import com.bsbapp.data.prefs.FontChoice
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.repository.BookContent
 import com.bsbapp.data.user.HighlightEntity
@@ -89,12 +98,14 @@ import com.bsbapp.ui.theme.EditorialIcons
 import com.bsbapp.ui.theme.LocalBsbPalette
 import com.bsbapp.ui.theme.LocalInstantCutMotion
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
  * Shared typography metrics derived from ReaderSettings and Android fontScale.
- * Enforces Graceful Degradation Thresholds at effectiveSp >= 24sp (Design Rule 2)
- * and exact baseline-grid vertical rhythm (Design Rule 4).
+ * Enforces Graceful Degradation Thresholds at effectiveSp >= 24sp (Design Rule 2),
+ * viewport-responsive margins + dedicated foot margin, river-safe justification gating,
+ * and exact fontScale-aware baseline-grid vertical rhythm (Design Rule 4).
  */
 data class ReaderTypographyMetrics(
     val fontSizeSp: Float,
@@ -106,7 +117,22 @@ data class ReaderTypographyMetrics(
     val allowDropCaps: Boolean,
     val allowTwoPageSpread: Boolean,
     val maxMeasureDp: Dp,
+    val outerHorizontalMarginDp: Dp = 16.dp,
+    val footMarginDp: Dp = 26.dp,
+    val actualColumnTextWidthDp: Dp = 320.dp,
+    val estimatedCharsPerLine: Float = 55f,
 )
+
+internal fun fontAverageWidthFactor(choice: FontChoice): Float = when (choice) {
+    FontChoice.EB_GARAMOND -> 0.44f
+    FontChoice.LITERATA -> 0.49f
+    FontChoice.ATKINSON_HYPERLEGIBLE -> 0.54f
+}
+
+internal fun snapToBaselineGridDp(rawDp: Float, baselineStepDp: Float): Float {
+    if (baselineStepDp <= 0.1f) return rawDp
+    return ceil((rawDp / baselineStepDp).toDouble()).toFloat() * baselineStepDp
+}
 
 @Composable
 fun rememberReaderTypographyMetrics(
@@ -117,8 +143,10 @@ fun rememberReaderTypographyMetrics(
     val density = LocalDensity.current
     val fontScale = density.fontScale
     return remember(
+        settings.fontChoice,
         settings.fontSizeSp,
         settings.lineHeightMultiplier,
+        settings.marginScale,
         settings.justifyText,
         fontScale,
         availableWidthDp,
@@ -127,15 +155,39 @@ fun rememberReaderTypographyMetrics(
         val effectiveSp = settings.fontSizeSp * fontScale
         val isLargePrint = effectiveSp >= 24f // Rule 2 threshold
         val lineHeightSp = settings.fontSizeSp * settings.lineHeightMultiplier
-        val baselineStepDp = (lineHeightSp * fontScale).dp
+        val baselineStepDp = with(density) { lineHeightSp.sp.toDp() }
+
+        val baseOuterMargin = (availableWidthDp.value * 0.055f).coerceIn(14f, 36f)
+        val maxOuterMargin = minOf(availableWidthDp.value * 0.24f, 108f).coerceAtLeast(16f)
+        val outerHorizontalMarginDp = (baseOuterMargin * settings.marginScale).coerceIn(4f, maxOuterMargin).dp
+        val footMarginDp = (26f * settings.marginScale.coerceIn(0.65f, 1.55f)).coerceIn(20f, 52f).dp
+
         val targetMeasureDp = if (isLargePrint) {
-            (effectiveSp * 22f).dp.coerceIn(280.dp, 540.dp)
+            (effectiveSp * 24f).dp.coerceIn(280.dp, 560.dp)
         } else {
-            (effectiveSp * 32f).dp.coerceIn(330.dp, 620.dp)
+            (effectiveSp * 33f).dp.coerceIn(330.dp, 640.dp)
         }
-        val estimatedCharsPerLine = (minOf(availableWidthDp.value, targetMeasureDp.value) / (effectiveSp * 0.48f))
-        val allowJustify = settings.justifyText && !isLargePrint && estimatedCharsPerLine >= 44f
-        val allowSpread = !isLargePrint && availableWidthDp >= 600.dp && availableHeightDp >= 520.dp
+
+        val widthFactor = fontAverageWidthFactor(settings.fontChoice)
+        val narrowGutters = availableWidthDp < 400.dp
+        val guttersDp = if (narrowGutters) 40f else 50f
+
+        val halfColTextW = ((availableWidthDp.value - 2f * outerHorizontalMarginDp.value - 24f) / 2f - guttersDp)
+            .coerceAtLeast(100f)
+        val halfColChars = halfColTextW / (effectiveSp * widthFactor).coerceAtLeast(4f)
+        val allowSpread = !isLargePrint &&
+            availableWidthDp >= 640.dp &&
+            availableHeightDp >= 500.dp &&
+            halfColChars >= 42f
+
+        val actualColTextW = if (allowSpread) {
+            minOf(halfColTextW, targetMeasureDp.value - guttersDp).coerceAtLeast(120f)
+        } else {
+            (minOf(availableWidthDp.value - 2f * outerHorizontalMarginDp.value, targetMeasureDp.value) - guttersDp)
+                .coerceAtLeast(120f)
+        }
+        val estimatedCharsPerLine = actualColTextW / (effectiveSp * widthFactor).coerceAtLeast(4f)
+        val allowJustify = settings.justifyText && !isLargePrint && estimatedCharsPerLine >= 45f
 
         ReaderTypographyMetrics(
             fontSizeSp = settings.fontSizeSp,
@@ -147,6 +199,49 @@ fun rememberReaderTypographyMetrics(
             allowDropCaps = !isLargePrint,
             allowTwoPageSpread = allowSpread,
             maxMeasureDp = targetMeasureDp,
+            outerHorizontalMarginDp = outerHorizontalMarginDp,
+            footMarginDp = footMarginDp,
+            actualColumnTextWidthDp = actualColTextW.dp,
+            estimatedCharsPerLine = estimatedCharsPerLine,
+        )
+    }
+}
+
+data class ResolvedBookTitle(
+    val eyebrow: String?,
+    val mainTitle: String,
+)
+
+private val NUMBERED_HISTORY_BOOKS = setOf("1SA", "2SA", "1KI", "2KI", "1CH", "2CH")
+private val SELF_CONTAINED_MT2_BOOKS = setOf("ACT", "REV")
+
+/**
+ * Deterministic title hierarchy resolver for all 66 USX books (Item #2):
+ * - Epistles & Gospels (`2PE`, `MAT`, `ROM`, `ECC`, `SNG`, etc.): eyebrow = `mt2` lead-in
+ *   ("The Second Letter of"), mainTitle = `mt1` climax ("Peter").
+ * - 1–2 Samuel / Kings / Chronicles: `eyebrow = null`, `mainTitle = book.name` ("1 Samuel").
+ * - Acts & Revelation: `eyebrow = null`, `mainTitle = mt2` ("The Acts of the Apostles").
+ * - Single-title books (`GEN`, `PSA`, `ISA`, etc.): `eyebrow = null`, `mainTitle = book.name`.
+ */
+fun resolveBookTitleHeader(book: BookEntity): ResolvedBookTitle {
+    val mt1 = book.mt1.trim()
+    val mt2 = book.mt2.trim()
+    return when {
+        book.code in NUMBERED_HISTORY_BOOKS -> ResolvedBookTitle(
+            eyebrow = null,
+            mainTitle = book.name,
+        )
+        book.code in SELF_CONTAINED_MT2_BOOKS -> ResolvedBookTitle(
+            eyebrow = null,
+            mainTitle = mt2.ifEmpty { book.name },
+        )
+        mt1.isNotEmpty() && mt2.isNotEmpty() -> ResolvedBookTitle(
+            eyebrow = mt2,
+            mainTitle = mt1,
+        )
+        else -> ResolvedBookTitle(
+            eyebrow = null,
+            mainTitle = book.name,
         )
     }
 }
@@ -155,43 +250,62 @@ fun rememberReaderTypographyMetrics(
 fun BookTitleHeader(
     book: BookEntity,
     settings: ReaderSettings,
+    metrics: ReaderTypographyMetrics? = null,
     modifier: Modifier = Modifier,
 ) {
+    val resolved = remember(book.id, book.code, book.name, book.mt1, book.mt2) {
+        resolveBookTitleHeader(book)
+    }
     BookTitleHeaderRaw(
-        bookName = if (book.mt2.trim().isNotEmpty() && book.code != "PSA") book.mt2.trim() else book.name,
-        subtitle = book.mt1.trim().takeIf { it.isNotEmpty() && !it.equals(book.name, ignoreCase = true) },
+        bookName = resolved.mainTitle,
+        subtitle = resolved.eyebrow,
         settings = settings,
+        metrics = metrics,
         modifier = modifier,
     )
 }
 
 /**
- * Proportionally scaled editorial book title header (Polish #3):
- * vertical rhythm, ornament rules, and title sizing scale cleanly with active fontSizeSp.
+ * Proportionally scaled editorial book title header with Literata Display optical sizing
+ * (`opsz = 42` display / `opsz = 10` eyebrow) and baseline-grid height snapping so facing
+ * Verso and Recto pages lock horizontally across spreads.
  */
 @Composable
 fun BookTitleHeaderRaw(
     bookName: String,
     subtitle: String? = null,
     settings: ReaderSettings,
+    metrics: ReaderTypographyMetrics? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBsbPalette.current
-    val fontFamily = BsbFonts.forChoice(settings.fontChoice)
+    val displayFontFamily = BsbFonts.forChoice(settings.fontChoice, opticalSizeSp = 42f)
+    val microFontFamily = BsbFonts.forChoice(settings.fontChoice, opticalSizeSp = 10f)
     val scale = (settings.fontSizeSp / 17.5f).coerceIn(0.82f, 1.55f)
+
+    val rawEstimateDp = (24f * scale) + (20f * scale) +
+        (if (!subtitle.isNullOrEmpty()) 10.5f * scale * 1.45f + 6f * scale else 0f) +
+        (settings.fontSizeSp * 1.55f * 1.25f) + (26f * scale)
+    val snappedMinHeightDp = if (metrics != null && !metrics.isLargePrintMode) {
+        snapToBaselineGridDp(rawEstimateDp, metrics.baselineStepDp.value).dp
+    } else {
+        0.dp
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = (24f * scale).dp, bottom = (20f * scale).dp, start = 20.dp, end = 20.dp)
+            .then(if (snappedMinHeightDp > 0.dp) Modifier.defaultMinSize(minHeight = snappedMinHeightDp) else Modifier)
+            .padding(top = (22f * scale).dp, bottom = (18f * scale).dp, start = 20.dp, end = 20.dp)
             .semantics { heading() },
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         if (!subtitle.isNullOrEmpty()) {
             BasicText(
                 text = subtitle.uppercase(),
                 style = TextStyle(
-                    fontFamily = fontFamily,
+                    fontFamily = microFontFamily,
                     fontSize = (10.5f * scale).coerceIn(9.5f, 15f).sp,
                     letterSpacing = 0.22.em,
                     color = palette.inkSecondary,
@@ -204,10 +318,10 @@ fun BookTitleHeaderRaw(
         BasicText(
             text = bookName,
             style = TextStyle(
-                fontFamily = fontFamily,
+                fontFamily = displayFontFamily,
                 fontSize = (settings.fontSizeSp * 1.55f).sp,
                 fontWeight = FontWeight.Normal,
-                letterSpacing = 0.04.em,
+                letterSpacing = 0.03.em,
                 color = palette.ink,
                 textAlign = TextAlign.Center,
                 lineBreak = LineBreak.Heading,
@@ -223,7 +337,7 @@ fun BookTitleHeaderRaw(
             BasicText(
                 text = "  ✦  ",
                 style = TextStyle(
-                    fontFamily = fontFamily,
+                    fontFamily = microFontFamily,
                     fontSize = (10f * scale).coerceIn(9f, 14f).sp,
                     color = palette.accent.copy(alpha = 0.72f),
                 ),
@@ -231,6 +345,23 @@ fun BookTitleHeaderRaw(
             Box(Modifier.width((32f * scale).dp).height(0.75.dp).background(palette.hairline))
         }
     }
+}
+
+/**
+ * Dynamic drop-cap wrap line count (Item #1):
+ * - Tight line leading (< 1.35×) or descender initials (`J`, `Q`) use 3 wrapped lines so
+ *   body line 3 never collides with glyph tails or cramped drop-cap proportions.
+ * - Drop chapter numerals and standard drop caps use 2 wrapped lines.
+ */
+fun computeDropCapWrapLines(
+    useDropCap: Boolean,
+    lineHeightMultiplier: Float,
+    initialChar: String?,
+): Int = when {
+    !useDropCap -> 2
+    lineHeightMultiplier < 1.35f -> 3
+    initialChar in setOf("J", "Q") -> 3
+    else -> 2
 }
 
 private data class LineAlignedMarginCue(
@@ -496,13 +627,20 @@ fun ScriptureParagraphBlock(
     onCrossBlockDragSelect: ((BlockEntity, Int, BlockEntity, Int) -> Unit)? = null,
     onDragStartHandle: ((BlockEntity, Int) -> Unit)? = null,
     onDragEndHandle: ((BlockEntity, Int) -> Unit)? = null,
+    hasHighlightAt: ((BlockEntity, Int) -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBsbPalette.current
-    val fontFamily = BsbFonts.forChoice(settings.fontChoice)
+    val fontFamily = BsbFonts.forChoice(settings.fontChoice, opticalSizeSp = settings.fontSizeSp)
+    val bodyFeatures = BsbFonts.bodyFeatureSettings(settings.fontChoice)
     val haptics = LocalHapticFeedback.current
     val instantCut = LocalInstantCutMotion.current
     val density = LocalDensity.current
+    val grid = metrics.baselineStepDp
+    val halfGrid = grid * 0.5f
+    val gutterScale = density.fontScale.coerceIn(1f, 1.45f)
+    val leftGutterW = (if (narrowPortraitGutters) 20f else 26f).let { (it * gutterScale).dp }
+    val rightGutterW = if (narrowPortraitGutters) 20.dp else 24.dp
 
     if (block.isParallelRef == 1) return
 
@@ -520,7 +658,8 @@ fun ScriptureParagraphBlock(
             )
             return
         }
-        val topPad = if (block.style == "s1") 20.dp else 14.dp
+        val topPad = if (block.style == "s1") grid else halfGrid
+        val botPad = halfGrid
         BasicText(
             text = block.text,
             style = TextStyle(
@@ -528,31 +667,35 @@ fun ScriptureParagraphBlock(
                 fontSize = if (block.style == "s1") (settings.fontSizeSp * 0.96f).sp else (settings.fontSizeSp * 0.88f).sp,
                 fontWeight = if (block.style == "s1") FontWeight.SemiBold else FontWeight.Medium,
                 fontStyle = if (block.style == "s2") FontStyle.Italic else FontStyle.Normal,
-                lineHeight = (settings.fontSizeSp * 1.35f).sp,
+                lineHeight = metrics.lineHeightSp.sp,
                 lineBreak = LineBreak.Heading,
                 color = palette.inkSecondary,
+                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
             ),
             modifier = modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 20.dp, top = topPad, bottom = 6.dp)
+                .padding(start = leftGutterW, end = rightGutterW, top = topPad, bottom = botPad)
                 .semantics { heading() },
         )
         return
     }
 
     if (block.style == "b") {
-        Spacer(modifier = modifier.height((metrics.lineHeightSp * 0.58f).dp))
+        Spacer(modifier = modifier.height(grid))
         return
     }
 
     if (block.style == "ms" || block.style == "mr") {
+        val snappedMinH = if (!metrics.isLargePrintMode) grid * 3f else 0.dp
         Column(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(top = 22.dp, bottom = 12.dp, start = 24.dp, end = 20.dp)
+                .then(if (snappedMinH > 0.dp) Modifier.defaultMinSize(minHeight = snappedMinH) else Modifier)
+                .padding(top = grid, bottom = halfGrid, start = leftGutterW, end = rightGutterW)
                 .semantics { heading() },
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             if (block.style == "ms") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -570,6 +713,7 @@ fun ScriptureParagraphBlock(
                     fontWeight = if (block.style == "ms") FontWeight.Medium else FontWeight.Normal,
                     fontStyle = if (block.style == "mr") FontStyle.Italic else FontStyle.Normal,
                     letterSpacing = if (block.style == "ms") 0.18.em else 0.01.em,
+                    lineHeight = metrics.lineHeightSp.sp,
                     lineBreak = LineBreak.Heading,
                     color = palette.inkSecondary,
                     textAlign = TextAlign.Center,
@@ -580,12 +724,11 @@ fun ScriptureParagraphBlock(
         return
     }
 
-    // Psalm 119 unified acrostic lockup (א · ALEPH) — Polish #3
+    // Psalm 119 unified acrostic lockup (א · ALEPH) snapped to baseline grid
     if (block.style == "qa") {
         val isHebrew = block.text.any { it in '\u0590'..'\u05FF' }
         val prevWasHebrewQa = previousBlock?.style == "qa" && previousBlock.text.any { it in '\u0590'..'\u05FF' }
         if (!isHebrew && prevWasHebrewQa) {
-            // Already paired cleanly with the preceding Hebrew glyph lockup
             return
         }
         val pairedLatin = if (isHebrew && nextBlock?.style == "qa" && nextBlock.text.none { it in '\u0590'..'\u05FF' }) {
@@ -593,10 +736,12 @@ fun ScriptureParagraphBlock(
         } else {
             null
         }
+        val qaMinH = if (!metrics.isLargePrintMode) grid * 2f else 0.dp
         Row(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 20.dp, top = 20.dp, bottom = 10.dp)
+                .then(if (qaMinH > 0.dp) Modifier.defaultMinSize(minHeight = qaMinH) else Modifier)
+                .padding(start = leftGutterW, end = rightGutterW, top = halfGrid, bottom = halfGrid)
                 .semantics {
                     heading()
                     contentDescription = if (pairedLatin != null) "${block.text} $pairedLatin" else block.text
@@ -665,13 +810,18 @@ fun ScriptureParagraphBlock(
 
     val activeDropCap = if (eligibleForDropCap) dropCapLead else null
     val useDropCap = activeDropCap != null
-    // Chapter > 1 always shows a rubric drop-numeral; Chapter 1 ALSO shows a subtle opening "1" numeral
-    // when a drop cap is not eligible (e.g. Large Print mode or unusual non-letter opening) — Polish #1.
-    val showChapterDropNumeral = !isContinuationSlice &&
+    val wantsChapterNumeral = !isContinuationSlice &&
         charSliceStart == 0 &&
         isFirstContentBlockOfChapter &&
         !useDropCap &&
         (block.chapterNumber > 1 || (isBookOpeningBlock && !eligibleForDropCap))
+    // Chapters 2+ default to classic left-margin rubric numerals; opt-in 2-line drop numerals
+    // are disabled on mid-sentence continuations and in Large Print mode.
+    val showChapterDropNumeral = wantsChapterNumeral &&
+        settings.chapterNumeralStyle == ChapterNumeralStyle.DROP &&
+        !metrics.isLargePrintMode &&
+        block.continuesFromPrevChapter == 0
+    val showMarginChapterNumeral = wantsChapterNumeral && !showChapterDropNumeral
 
     val omitLeadingChars = activeDropCap?.consumedLength ?: 0
     val selectionForBlock = activeSelection?.takeIf { it.chapterNumber == block.chapterNumber }
@@ -689,6 +839,7 @@ fun ScriptureParagraphBlock(
         selectionForBlock,
         arrivalForBlock,
         omitLeadingChars,
+        useDropCap,
     ) {
         ScriptureAnnotatedBuilder.buildBlockText(
             block = block,
@@ -706,19 +857,28 @@ fun ScriptureParagraphBlock(
             sliceStart = charSliceStart,
             sliceEnd = charSliceEnd,
             segmentWordOffset = { bookContent.wordOffsetForSegment(it) },
+            leadInSmallCaps = useDropCap,
         )
     }
 
+    val prevIsVisibleSubheadOrStructural = previousBlock != null && (
+        previousBlock.style in setOf("s1", "s2", "ms", "mr", "d", "qa", "b") ||
+            previousBlock.isHeading == 1
+        )
     val prevWasProse = !isContinuationSlice &&
         previousBlock != null &&
+        !prevIsVisibleSubheadOrStructural &&
         previousBlock.chapterNumber == block.chapterNumber &&
         previousBlock.style in setOf("p", "pmo", "nb")
 
+    // Strict classical prose rule (Item #3): indent ONLY consecutive prose paragraphs;
+    // ALWAYS flush-left directly beneath subheads, book titles, chapter openings, or poetry.
     val shouldFirstLineIndent = !isContinuationSlice &&
         block.style == "p" &&
         prevWasProse &&
         !useDropCap &&
         !showChapterDropNumeral &&
+        !isFirstContentBlockOfChapter &&
         block.continuesFromPrevChapter == 0
 
     val lineHeight = metrics.lineHeightSp.sp
@@ -726,7 +886,6 @@ fun ScriptureParagraphBlock(
     val basePlatformStyle = PlatformTextStyle(includeFontPadding = false)
     val fs = settings.fontSizeSp
 
-    // Harmonized font-proportional poetic & list hanging indents + Balanced line breaking (Polish #3)
     val balancedLineBreak = LineBreak(
         strategy = LineBreak.Strategy.Balanced,
         strictness = LineBreak.Strictness.Normal,
@@ -742,7 +901,7 @@ fun ScriptureParagraphBlock(
             textIndent = TextIndent(firstLine = 0.sp, restLine = (fs * 0.90f).sp),
             lineHeightStyle = baseLineHeightStyle,
             platformStyle = basePlatformStyle,
-            fontFeatureSettings = "onum, liga, kern",
+            fontFeatureSettings = bodyFeatures,
         )
         "q2" -> TextStyle(
             fontFamily = fontFamily,
@@ -753,7 +912,7 @@ fun ScriptureParagraphBlock(
             textIndent = TextIndent(firstLine = (fs * 0.90f).sp, restLine = (fs * 1.45f).sp),
             lineHeightStyle = baseLineHeightStyle,
             platformStyle = basePlatformStyle,
-            fontFeatureSettings = "onum, liga, kern",
+            fontFeatureSettings = bodyFeatures,
         )
         "qr" -> TextStyle(
             fontFamily = fontFamily,
@@ -770,7 +929,7 @@ fun ScriptureParagraphBlock(
             fontFamily = fontFamily,
             fontSize = (fs * 0.90f).sp,
             fontStyle = FontStyle.Italic,
-            lineHeight = (metrics.lineHeightSp * 0.94f).sp,
+            lineHeight = lineHeight,
             lineBreak = balancedLineBreak,
             color = palette.inkSecondary,
             lineHeightStyle = baseLineHeightStyle,
@@ -796,7 +955,7 @@ fun ScriptureParagraphBlock(
             textIndent = TextIndent(firstLine = 0.sp, restLine = (fs * 0.85f).sp),
             lineHeightStyle = baseLineHeightStyle,
             platformStyle = basePlatformStyle,
-            fontFeatureSettings = "onum, liga, kern",
+            fontFeatureSettings = bodyFeatures,
         )
         "li2" -> TextStyle(
             fontFamily = fontFamily,
@@ -807,7 +966,7 @@ fun ScriptureParagraphBlock(
             textIndent = TextIndent(firstLine = 0.sp, restLine = (fs * 0.85f).sp),
             lineHeightStyle = baseLineHeightStyle,
             platformStyle = basePlatformStyle,
-            fontFeatureSettings = "onum, liga, kern",
+            fontFeatureSettings = bodyFeatures,
         )
         "pmo", "pi" -> TextStyle(
             fontFamily = fontFamily,
@@ -819,7 +978,7 @@ fun ScriptureParagraphBlock(
             lineBreak = LineBreak.Paragraph,
             lineHeightStyle = baseLineHeightStyle,
             platformStyle = basePlatformStyle,
-            fontFeatureSettings = "onum, liga, kern",
+            fontFeatureSettings = bodyFeatures,
         )
         else -> TextStyle(
             fontFamily = fontFamily,
@@ -829,39 +988,47 @@ fun ScriptureParagraphBlock(
             textAlign = if (metrics.allowJustification) TextAlign.Justify else TextAlign.Start,
             hyphens = if (metrics.allowJustification) Hyphens.Auto else Hyphens.None,
             lineBreak = LineBreak.Paragraph,
-            textIndent = if (shouldFirstLineIndent) TextIndent(firstLine = (fs * 1.45f).sp) else TextIndent.None,
+            textIndent = if (shouldFirstLineIndent) TextIndent(firstLine = (fs * 1.50f).sp) else TextIndent.None,
             lineHeightStyle = baseLineHeightStyle,
             platformStyle = basePlatformStyle,
-            fontFeatureSettings = "onum, liga, kern",
+            fontFeatureSettings = bodyFeatures,
         )
     }
 
+    // Shared Baseline-Grid Vertical Rhythm (Items #3 & #4):
+    // - Consecutive indented prose paragraphs: 0.dp top + 0.dp bottom (indent-only signaling!)
+    // - New chapter: 1.0 × grid
+    // - Prose <-> poetry/list transitions: 0.5 × grid top + 0.5 × grid bottom (sum = 1.0 × grid)
+    val isPoetryOrList = block.style in setOf("q1", "q2", "qr", "li1", "li2")
+    val prevWasPoetryOrList = previousBlock?.style in setOf("q1", "q2", "qr", "li1", "li2")
+    val nextIsPoetryOrList = nextBlock?.style in setOf("q1", "q2", "qr", "li1", "li2")
+
     val topPadding = when {
-        isContinuationSlice -> 1.dp
-        isFirstContentBlockOfChapter && block.chapterNumber > 1 && block.continuesFromPrevChapter == 0 -> 18.dp
-        block.style == "d" -> 12.dp
-        block.style == "pmo" -> 6.dp
-        block.style == "pc" -> 10.dp
-        block.style in setOf("q1", "q2", "qr") -> 0.dp
-        block.style in setOf("li1", "li2") -> 2.dp
-        block.style == "p" && !prevWasProse && block.continuesFromPrevChapter == 0 -> 8.dp
+        isContinuationSlice -> 0.dp
+        isFirstContentBlockOfChapter && block.chapterNumber > 1 && block.continuesFromPrevChapter == 0 -> grid
+        block.style == "d" -> halfGrid
+        block.style == "pc" -> halfGrid
+        isPoetryOrList && prevWasProse -> halfGrid
+        block.style == "p" && prevWasPoetryOrList -> halfGrid
         else -> 0.dp
     }
     val bottomPadding = when {
-        isContinuationSlice -> 2.dp
-        block.style == "d" -> 8.dp
-        block.style == "pc" -> 10.dp
-        block.style == "pmo" -> 4.dp
-        block.style in setOf("q1", "q2", "qr", "li1", "li2") -> 1.dp
-        else -> 3.dp
+        isContinuationSlice -> 0.dp
+        block.style == "d" -> halfGrid
+        block.style == "pc" -> halfGrid
+        block.style in setOf("p", "pmo", "nb") && nextIsPoetryOrList -> halfGrid
+        isPoetryOrList && nextBlock?.style in setOf("p", "pmo", "nb") -> halfGrid
+        else -> 0.dp
     }
-    val extraStartIndent = when (block.style) {
+    val rawExtraStartIndent = when (block.style) {
         "q1", "q2" -> (fs * 0.45f).dp
         "pmo", "pi" -> (fs * 0.72f).dp
         "li1" -> (fs * 0.55f).dp
         "li2" -> (fs * 1.00f).dp
         else -> 0.dp
     }
+    // Strip extraStartIndent on drop-cap / drop-numeral openings so ink aligns flush with left prose margin!
+    val extraStartIndent = if (useDropCap || showChapterDropNumeral) 0.dp else rawExtraStartIndent
 
     val hasAnyMarginCue = blockFootnotes.isNotEmpty() || blockCrossRefs.isNotEmpty()
     var textGeometry by remember(block.id, charSliceStart, charSliceEnd, builtText.annotated) {
@@ -939,9 +1106,6 @@ fun ScriptureParagraphBlock(
         }
     }
 
-    val leftGutterW = if (narrowPortraitGutters) 20.dp else 26.dp
-    val rightGutterW = if (narrowPortraitGutters) 20.dp else 24.dp
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -953,7 +1117,7 @@ fun ScriptureParagraphBlock(
                 .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.Top,
         ) {
-            // Left margin gutter: Rounded-cap, subtly layered Multi-Highlight Margin Bars (Polish #2)
+            // Left margin gutter: Quiet baseline-locked Chapter Numeral + Rounded-cap Multi-Highlight Margin Bars
             Box(
                 modifier = Modifier
                     .width(leftGutterW)
@@ -986,7 +1150,42 @@ fun ScriptureParagraphBlock(
                             }
                         }
                     },
-            )
+            ) {
+                if (showMarginChapterNumeral) {
+                    val baselineY = textGeometry?.topLayout?.let { tl ->
+                        if (tl.lineCount > 0) tl.getLineBaseline(0) else null
+                    }
+                    // Keep margin numeral crisp on a single line even at 180%-200% fontScale (never stacks digits!)
+                    val numFontSizeSp = (settings.fontSizeSp * 0.72f / density.fontScale.coerceAtLeast(1f))
+                        .coerceIn(11f, 17f) * density.fontScale.coerceIn(1f, 1.25f)
+                    val numOffsetYPx = if (baselineY != null) {
+                        (baselineY - with(density) { numFontSizeSp.sp.toPx() } * 0.82f).roundToInt().coerceAtLeast(0)
+                    } else {
+                        0
+                    }
+                    BasicText(
+                        text = block.chapterNumber.toString(),
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = numFontSizeSp.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            fontFeatureSettings = BsbFonts.liningNumeralFeatureSettings(settings.fontChoice),
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 5.dp)
+                            .offset { IntOffset(0, numOffsetYPx) }
+                            .semantics {
+                                heading()
+                                contentDescription = "Chapter ${block.chapterNumber}"
+                            },
+                    )
+                }
+            }
 
             // Main scripture paragraph column: Tap + Long-Press-and-Drag + On-Canvas Draggable Selection Handles
             val selRange = builtText.selectionRenderedRange
@@ -1144,8 +1343,11 @@ fun ScriptureParagraphBlock(
                                 }
                             } else if (!cancelled && upPosition != null) {
                                 val tapPos = upPosition!!
+                                val renderedOff = textGeometry?.offsetForPosition(tapPos) ?: 0
+                                val rawOff = builtText.rawOffsetFor(renderedOff)
                                 val edgeHandler = onPaginationEdgeTap
-                                if (edgeHandler != null && activeSelection == null) {
+                                val tappedExistingHighlight = hasHighlightAt?.invoke(block, rawOff) == true
+                                if (edgeHandler != null && activeSelection == null && !tappedExistingHighlight) {
                                     val coords = textBoxCoords
                                     val vp = paginatedViewport
                                     val zone = if (coords != null && coords.isAttached && vp != null && vp.widthPx > 0f) {
@@ -1178,8 +1380,6 @@ fun ScriptureParagraphBlock(
                                         }
                                     }
                                 }
-                                val renderedOff = textGeometry?.offsetForPosition(tapPos) ?: 0
-                                val rawOff = builtText.rawOffsetFor(renderedOff)
                                 onVerseTapped(block, rawOff)
                             }
                         }
@@ -1192,11 +1392,10 @@ fun ScriptureParagraphBlock(
                         showChapterDropNumeral = showChapterDropNumeral,
                         chapterNumber = block.chapterNumber,
                         textStyle = textStyle,
-                        fontFamily = fontFamily,
+                        fontChoice = settings.fontChoice,
                         fontSizeSp = settings.fontSizeSp,
-                        lineHeightSp = metrics.lineHeightSp,
-                        maxMeasureDpValue = metrics.maxMeasureDp.value,
-                        gutterAndIndentDpValue = leftGutterW.value + rightGutterW.value + extraStartIndent.value,
+                        lineHeightMultiplier = settings.lineHeightMultiplier,
+                        estimatedColumnWidthDp = metrics.actualColumnTextWidthDp,
                         onGeometryUpdated = { textGeometry = it },
                     )
                 } else {
@@ -1264,103 +1463,139 @@ private fun WrapAroundLeadParagraph(
     showChapterDropNumeral: Boolean,
     chapterNumber: Int,
     textStyle: TextStyle,
-    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    fontChoice: FontChoice,
     fontSizeSp: Float,
-    lineHeightSp: Float,
-    maxMeasureDpValue: Float,
-    gutterAndIndentDpValue: Float,
+    lineHeightMultiplier: Float,
+    estimatedColumnWidthDp: Dp,
     onGeometryUpdated: (BlockTextGeometry) -> Unit,
 ) {
     val palette = LocalBsbPalette.current
     val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
+    val fontFamilyResolver = LocalFontFamilyResolver.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 8)
     val useDropCap = activeDropCap != null
-    val basePlatformStyle = PlatformTextStyle(includeFontPadding = false)
+    val leadText = activeDropCap?.initialChar ?: chapterNumber.toString()
+    val openingQuote = activeDropCap?.openingQuote.orEmpty()
+    val displayFontFamily = BsbFonts.forChoice(fontChoice, opticalSizeSp = 42f)
+    val bodyFontFamily = BsbFonts.forChoice(fontChoice, opticalSizeSp = fontSizeSp)
 
-    val fallbackWidthPx = remember(
-        configuration.screenWidthDp,
-        maxMeasureDpValue,
-        gutterAndIndentDpValue,
-        density.density,
-    ) {
-        val screenW = configuration.screenWidthDp.toFloat()
-        val estDp = (kotlin.math.min(screenW, maxMeasureDpValue) - gutterAndIndentDpValue - 16f)
-            .coerceAtLeast(160f)
-        (estDp * density.density).roundToInt()
+    // Resolve actual Android Typefaces for exact Paint.getTextBounds ink metrics (fontScale-safe!)
+    val bodyTypeface = remember(bodyFontFamily, fontFamilyResolver) {
+        fontFamilyResolver.resolve(bodyFontFamily, FontWeight.Normal, FontStyle.Normal).value as? Typeface
+            ?: Typeface.SERIF
     }
-    var measuredColumnWidthPx by remember { mutableIntStateOf(0) }
-    val maxWidthPx = (if (measuredColumnWidthPx > 0) measuredColumnWidthPx else fallbackWidthPx)
-        .coerceAtLeast(120)
+    val leadWeight = if (useDropCap) FontWeight.Normal else FontWeight.SemiBold
+    val leadTypeface = remember(displayFontFamily, leadWeight, fontFamilyResolver) {
+        fontFamilyResolver.resolve(displayFontFamily, leadWeight, FontStyle.Normal).value as? Typeface
+            ?: Typeface.SERIF
+    }
 
-    val leadAnnotated = remember(activeDropCap, chapterNumber, fontSizeSp, palette.accent) {
-        buildAnnotatedString {
-            if (activeDropCap != null) {
-                if (activeDropCap.openingQuote.isNotEmpty()) {
-                    pushStyle(SpanStyle(fontSize = 0.52.em, color = palette.accent.copy(alpha = 0.82f)))
-                    append(activeDropCap.openingQuote)
-                    pop()
-                }
-                append(activeDropCap.initialChar)
-            } else {
-                append(chapterNumber.toString())
-            }
+    val bodyFontSizePx = with(density) { fontSizeSp.sp.toPx() }
+    val unitMetrics = remember(bodyTypeface, leadTypeface, leadText, bodyFontSizePx) {
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = bodyTypeface
+            textSize = bodyFontSizePx
+        }
+        val hRect = Rect()
+        bodyPaint.getTextBounds("H", 0, 1, hRect)
+        val bodyCapH = (-hRect.top).toFloat().coerceAtLeast(bodyFontSizePx * 0.68f)
+
+        val probeSize = 1000f
+        val leadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = leadTypeface
+            textSize = probeSize
+        }
+        val lRect = Rect()
+        leadPaint.getTextBounds(leadText, 0, leadText.length, lRect)
+        val unitTop = (-lRect.top / probeSize).coerceAtLeast(0.65f)
+        val unitBottom = (lRect.bottom / probeSize).coerceAtLeast(0f)
+        val unitLeft = lRect.left / probeSize
+        val unitRight = (lRect.right / probeSize).coerceAtLeast(unitLeft + 0.25f)
+        FloatArray(5).apply {
+            this[0] = bodyCapH
+            this[1] = unitTop
+            this[2] = unitBottom
+            this[3] = unitLeft
+            this[4] = unitRight
         }
     }
-    val leadStyle = remember(useDropCap, fontFamily, fontSizeSp, lineHeightSp, palette.accent) {
-        if (useDropCap) {
-            TextStyle(
-                fontFamily = fontFamily,
-                fontSize = (fontSizeSp * 2.30f).sp,
-                lineHeight = (lineHeightSp * 1.92f).sp,
-                fontWeight = FontWeight.Normal,
-                color = palette.accent,
-                platformStyle = basePlatformStyle,
-                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Top, LineHeightStyle.Trim.Both),
-            )
-        } else {
-            TextStyle(
-                fontFamily = fontFamily,
-                fontSize = (fontSizeSp * 1.85f).sp,
-                lineHeight = (lineHeightSp * 1.75f).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.accent,
-                fontFeatureSettings = "lnum",
-                platformStyle = basePlatformStyle,
-                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Top, LineHeightStyle.Trim.Both),
-            )
-        }
+    val bodyCapHPx = unitMetrics[0]
+    val unitInkTop = unitMetrics[1]
+    val unitInkBottom = unitMetrics[2]
+    val unitInkLeft = unitMetrics[3]
+    val unitInkRight = unitMetrics[4]
+
+    val wrapLines = computeDropCapWrapLines(
+        useDropCap = useDropCap,
+        lineHeightMultiplier = lineHeightMultiplier,
+        initialChar = activeDropCap?.initialChar,
+    )
+
+    // IntrinsicSize.Min-safe width tracking: exact frame-1 estimate refined via onSizeChanged
+    val initialWidthPx = with(density) { estimatedColumnWidthDp.toPx().roundToInt().coerceAtLeast(120) }
+    var measuredWidthPx by remember(estimatedColumnWidthDp) { mutableIntStateOf(0) }
+    val maxWidthPx = (if (measuredWidthPx > 0) measuredWidthPx else initialWidthPx).coerceAtLeast(120)
+
+    // Probe baseline spacing using a quick single-paragraph layout at body lineHeight
+    val lineStepPx = with(density) { (fontSizeSp * lineHeightMultiplier).sp.toPx() }
+    val approxTargetSpanPx = (wrapLines - 1) * lineStepPx + bodyCapHPx
+    val effectiveUnitSpan = if (unitInkBottom > 0.04f) {
+        unitInkTop + unitInkBottom
+    } else {
+        unitInkTop
+    }
+    val initialDropCapPx = (approxTargetSpanPx / effectiveUnitSpan)
+        .coerceIn(bodyFontSizePx * 1.45f, bodyFontSizePx * 4.2f)
+    val inkWidthPx = ((unitInkRight - unitInkLeft) * initialDropCapPx)
+        .coerceAtMost(maxWidthPx * 0.42f)
+
+    // Tight kerning on line 1 (e.g. S + imon) vs comfortable clearance on lines 2..wrapLines
+    val line1GapPx = if (useDropCap) bodyFontSizePx * 0.11f else bodyFontSizePx * 0.30f
+    val restGapPx = bodyFontSizePx * 0.34f
+    val line1IndentPx = (inkWidthPx + line1GapPx).coerceAtMost(maxWidthPx * 0.45f)
+    val restIndentPx = (inkWidthPx + restGapPx).coerceAtMost(maxWidthPx * 0.48f)
+
+    val line1IndentSp = with(density) { line1IndentPx.toSp() }
+    val restIndentSp = with(density) { restIndentPx.toSp() }
+    val topTextStyle = remember(textStyle, line1IndentSp, restIndentSp) {
+        textStyle.copy(textIndent = TextIndent(firstLine = line1IndentSp, restLine = restIndentSp))
     }
 
-    val gapPx = remember(activeDropCap, density.density) {
-        val gapDp = if (activeDropCap?.initialChar in setOf("I", "J")) 5f else 8f
-        gapDp * density.density
-    }
-    val leadLayout = remember(leadAnnotated, leadStyle) {
-        textMeasurer.measure(text = leadAnnotated, style = leadStyle)
-    }
-    val indentPx = (leadLayout.size.width + gapPx).coerceAtMost(maxWidthPx * 0.45f)
-    val indentDp = with(density) { indentPx.toDp() }
-    val topWidthPx = (maxWidthPx - indentPx.roundToInt()).coerceAtLeast(80)
-
-    val topTextStyle = remember(textStyle) { textStyle.copy(textIndent = TextIndent.None) }
-    val topLayout = remember(builtText.annotated, topTextStyle, topWidthPx) {
+    val topLayout = remember(builtText.annotated, topTextStyle, maxWidthPx) {
         textMeasurer.measure(
             text = builtText.annotated,
             style = topTextStyle,
-            constraints = Constraints(maxWidth = topWidthPx),
+            constraints = Constraints(maxWidth = maxWidthPx),
         )
     }
 
-    val wrapLines = 2
     val hasWrappedTail = topLayout.lineCount > wrapLines
+
+    // Lock exact cap-height to line 0 top and baseline to line (wrapLines - 1) baseline!
+    val b0 = if (topLayout.lineCount > 0) topLayout.getLineBaseline(0) else lineStepPx * 0.78f
+    val bLast = if (topLayout.lineCount >= wrapLines) {
+        topLayout.getLineBaseline(wrapLines - 1)
+    } else {
+        b0 + (wrapLines - 1) * lineStepPx
+    }
+    val exactTargetSpanPx = (bLast - b0) + bodyCapHPx
+    val dropCapFontSizePx = (exactTargetSpanPx / effectiveUnitSpan)
+        .coerceIn(bodyFontSizePx * 1.45f, bodyFontSizePx * 4.2f)
+    val leadBaselineY = if (unitInkBottom > 0.04f) {
+        (b0 - bodyCapHPx) + unitInkTop * dropCapFontSizePx
+    } else {
+        bLast
+    }
+    val leadDrawX = -(unitInkLeft * dropCapFontSizePx)
+
     val topClipHeightPx = if (hasWrappedTail) {
         topLayout.getLineBottom(wrapLines - 1)
     } else {
-        kotlin.math.max(topLayout.size.height.toFloat(), leadLayout.size.height.toFloat())
+        maxOf(topLayout.size.height.toFloat(), leadBaselineY + unitInkBottom * dropCapFontSizePx + 2f)
     }
     val topClipHeightDp = with(density) { topClipHeightPx.toDp() }
-    val bottomStartOffset = remember(topLayout, hasWrappedTail, builtText.annotated) {
+
+    val bottomStartOffset = remember(topLayout, hasWrappedTail, wrapLines, builtText.annotated) {
         if (!hasWrappedTail) {
             builtText.annotated.length
         } else {
@@ -1387,7 +1622,7 @@ private fun WrapAroundLeadParagraph(
                 topLayout = topLayout,
                 topLineCount = if (hasWrappedTail) wrapLines else topLayout.lineCount,
                 topHeightPx = topClipHeightPx,
-                topIndentPx = indentPx,
+                topIndentPx = 0f,
                 bottomLayout = bottomLayout,
                 bottomStartOffset = if (hasWrappedTail) bottomStartOffset else Int.MAX_VALUE,
                 totalLength = builtText.annotated.length,
@@ -1395,45 +1630,54 @@ private fun WrapAroundLeadParagraph(
         )
     }
 
+    val accentArgb = palette.accent.toArgb()
+    val quoteArgb = palette.accent.copy(alpha = 0.80f).toArgb()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .onSizeChanged { sz ->
-                if (sz.width > 0 && sz.width != measuredColumnWidthPx) {
-                    measuredColumnWidthPx = sz.width
+                if (sz.width > 0 && sz.width != measuredWidthPx) {
+                    measuredWidthPx = sz.width
                 }
             }
     ) {
-        Box(
+        Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(topClipHeightDp)
+                .semantics {
+                    if (showChapterDropNumeral) {
+                        heading()
+                        contentDescription = "Chapter $chapterNumber"
+                    }
+                }
+                .clipToBounds()
         ) {
-            val leadOpticalTopOffset = if (useDropCap) -(fontSizeSp * 0.16f).dp else -(fontSizeSp * 0.10f).dp
-            BasicText(
-                text = leadAnnotated,
-                style = leadStyle,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(y = leadOpticalTopOffset)
-                    .semantics {
-                        if (showChapterDropNumeral) {
-                            heading()
-                            contentDescription = "Chapter $chapterNumber"
-                        }
-                    },
-            )
-            // Draw lines 0..(wrapLines-1) directly from full-paragraph topLayout so Skia
-            // justification & hyphenation on line 2 remain pixel-perfect!
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight()
-                    .padding(start = indentDp)
-                    .clipToBounds()
-            ) {
-                drawText(textLayoutResult = topLayout, topLeft = Offset.Zero)
+            drawIntoCanvas { canvas ->
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    typeface = leadTypeface
+                    textSize = dropCapFontSizePx
+                    color = accentArgb
+                }
+                canvas.nativeCanvas.drawText(leadText, leadDrawX, leadBaselineY, paint)
+
+                if (openingQuote.isNotEmpty()) {
+                    val qPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                        typeface = bodyTypeface
+                        textSize = bodyFontSizePx * 1.15f
+                        color = quoteArgb
+                    }
+                    val qW = qPaint.measureText(openingQuote)
+                    canvas.nativeCanvas.drawText(
+                        openingQuote,
+                        leadDrawX - qW - 1.5.dp.toPx(),
+                        b0,
+                        qPaint,
+                    )
+                }
             }
+            drawText(textLayoutResult = topLayout, topLeft = Offset.Zero)
         }
         if (bottomAnnotated != null && bottomAnnotated.isNotEmpty()) {
             BasicText(
@@ -1458,21 +1702,39 @@ private fun SelectionHandleOverlays(
     onDragEndHandle: ((BlockEntity, Int) -> Unit)?,
 ) {
     if (geometry == null || selRange == null || selRange.isEmpty()) return
+    val palette = LocalBsbPalette.current
     val density = LocalDensity.current
-    val handleHitHalfPx = with(density) { 18.dp.toPx() }
+    val haptics = LocalHapticFeedback.current
+    val handleHitHalfPx = with(density) { 24.dp.toPx() }
+    var lastHapticRaw by remember(blockId) { mutableIntStateOf(-1) }
+
     if (showStartHandle && onDragStartHandle != null) {
-        geometry.charStartHandle(selRange.first)?.let { (hx, hTop, _) ->
+        geometry.charStartHandle(selRange.first)?.let { (hx, _, hBot) ->
             var handleCoords by remember(blockId, "start_handle") { mutableStateOf<LayoutCoordinates?>(null) }
             Box(
                 modifier = Modifier
                     .offset {
                         IntOffset(
                             x = (hx - handleHitHalfPx).roundToInt(),
-                            y = (hTop - handleHitHalfPx).roundToInt(),
+                            y = (hBot - 8.dp.toPx()).roundToInt(),
                         )
                     }
-                    .size(36.dp)
+                    .size(48.dp)
                     .onGloballyPositioned { handleCoords = it }
+                    .drawBehind {
+                        // Tactile below-baseline archival teardrop pin (pointing up-right to start)
+                        val cx = size.width * 0.5f
+                        val cy = 14.dp.toPx()
+                        val r = 7.dp.toPx()
+                        val path = Path().apply {
+                            moveTo(cx, cy - r * 1.45f)
+                            lineTo(cx + r, cy)
+                            lineTo(cx - r, cy)
+                            close()
+                        }
+                        drawPath(path, color = palette.accent)
+                        drawCircle(color = palette.accent, radius = r, center = Offset(cx, cy + 1.dp.toPx()))
+                    }
                     .pointerInput(blockId, layoutRegistry, onDragStartHandle) {
                         detectDragGestures { change, _ ->
                             change.consume()
@@ -1480,6 +1742,10 @@ private fun SelectionHandleOverlays(
                             if (hc != null && hc.isAttached && layoutRegistry != null) {
                                 val rootPos = hc.localToRoot(change.position)
                                 layoutRegistry.hitTest(rootPos)?.let { (hitBlk, hitRaw) ->
+                                    if (hitRaw != lastHapticRaw) {
+                                        lastHapticRaw = hitRaw
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     onDragStartHandle(hitBlk, hitRaw)
                                 }
                             }
@@ -1496,11 +1762,25 @@ private fun SelectionHandleOverlays(
                     .offset {
                         IntOffset(
                             x = (hx - handleHitHalfPx).roundToInt(),
-                            y = (hBot - handleHitHalfPx).roundToInt(),
+                            y = (hBot - 8.dp.toPx()).roundToInt(),
                         )
                     }
-                    .size(36.dp)
+                    .size(48.dp)
                     .onGloballyPositioned { handleCoords = it }
+                    .drawBehind {
+                        // Tactile below-baseline archival teardrop pin (pointing up-left to end)
+                        val cx = size.width * 0.5f
+                        val cy = 14.dp.toPx()
+                        val r = 7.dp.toPx()
+                        val path = Path().apply {
+                            moveTo(cx, cy - r * 1.45f)
+                            lineTo(cx + r, cy)
+                            lineTo(cx - r, cy)
+                            close()
+                        }
+                        drawPath(path, color = palette.accent)
+                        drawCircle(color = palette.accent, radius = r, center = Offset(cx, cy + 1.dp.toPx()))
+                    }
                     .pointerInput(blockId, layoutRegistry, onDragEndHandle) {
                         detectDragGestures { change, _ ->
                             change.consume()
@@ -1508,6 +1788,10 @@ private fun SelectionHandleOverlays(
                             if (hc != null && hc.isAttached && layoutRegistry != null) {
                                 val rootPos = hc.localToRoot(change.position)
                                 layoutRegistry.hitTest(rootPos)?.let { (hitBlk, hitRaw) ->
+                                    if (hitRaw != lastHapticRaw) {
+                                        lastHapticRaw = hitRaw
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     onDragEndHandle(hitBlk, hitRaw)
                                 }
                             }
@@ -1532,17 +1816,19 @@ private fun RightGutterSiglaColumn(
     Box(
         modifier = Modifier
             .width(rightGutterW)
-            .fillMaxHeight(),
+            .fillMaxHeight()
+            .systemGestureExclusion(),
     ) {
-        val hitHalfPx = with(density) { 18.dp.toPx() }
+        val hitHalfPx = with(density) { 24.dp.toPx() }
+        val inwardExtendPx = with(density) { (48.dp - rightGutterW).coerceAtLeast(0.dp).toPx() }
         for (cue in lineCues) {
             val topOffsetPx = (cue.centerYPx - hitHalfPx).roundToInt().coerceAtLeast(0)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
                 modifier = Modifier
-                    .offset { IntOffset(0, topOffsetPx) }
-                    .defaultMinSize(minWidth = rightGutterW, minHeight = 36.dp)
+                    .offset { IntOffset(-inwardExtendPx.roundToInt(), topOffsetPx) }
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1558,7 +1844,8 @@ private fun RightGutterSiglaColumn(
                             blockNotes.firstOrNull { it.startVerse == cue.verseNumber }
                                 ?.let { onToggleNoteExpanded(it.id) }
                         }
-                    },
+                    }
+                    .padding(start = (48.dp - rightGutterW).coerceAtLeast(0.dp)),
             ) {
                 when {
                     cue.hasFootnote && cue.hasCrossRef -> {
@@ -1663,18 +1950,23 @@ private fun InlineMarginNotesSection(
                         ),
                     )
                     if (isExpanded) {
-                        BasicText(
-                            text = "Edit",
-                            style = TextStyle(
-                                fontFamily = fontFamily,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.inkSecondary,
-                            ),
+                        Box(
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clickable { onEditNote(note) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            BasicText(
+                                text = "Edit",
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.accent,
+                                ),
+                            )
+                        }
                     } else {
                         BasicText(
                             text = note.body.replace('\n', ' ').take(44) + if (note.body.length > 44) "…" else "",

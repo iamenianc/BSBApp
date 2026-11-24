@@ -16,13 +16,13 @@ import kotlinx.serialization.Serializable
 
 private val Context.readerDataStore: DataStore<Preferences> by preferencesDataStore(name = "reader_prefs")
 
-enum class ReadingTheme(val label: String, val isDark: Boolean) {
-    WARM_CREAM("Archival Cream", false),
-    MUTED_STONE("Muted Stone", false),
-    SOFT_CHARCOAL("Soft Charcoal", true),
-    AMOLED_DARK("AMOLED Night", true),
-    HIGH_CONTRAST_LIGHT("High-Contrast Paper", false),
-    HIGH_CONTRAST_DARK("High-Contrast Night", true),
+enum class ReadingTheme(val label: String, val shortLabel: String, val isDark: Boolean) {
+    WARM_CREAM("Archival Cream", "Cream", false),
+    MUTED_STONE("Muted Stone", "Stone", false),
+    SOFT_CHARCOAL("Soft Charcoal", "Charcoal", true),
+    AMOLED_DARK("AMOLED Night", "AMOLED", true),
+    HIGH_CONTRAST_LIGHT("High-Contrast Paper", "HC Paper", false),
+    HIGH_CONTRAST_DARK("High-Contrast Night", "HC Night", true),
 }
 
 enum class FontChoice(val label: String, val subtitle: String) {
@@ -47,6 +47,31 @@ enum class CopyFormat(val label: String) {
     WITH_VERSE_NUMBERS("Numbered"),
 }
 
+enum class ChapterNumeralStyle(val label: String) {
+    MARGIN("Margin Numeral"),
+    DROP("Drop Numeral"),
+}
+
+enum class PageTapMode(val label: String, val subtitle: String) {
+    SWIPE_ONLY("Swipe Only", "Prevent accidental edge-tap page turns"),
+    STANDARD("Left / Right", "Left edge previous, right edge next"),
+    ONE_HANDED("One-Handed", "Either edge advances; swipe right to go back"),
+}
+
+object ReaderBounds {
+    const val MIN_FONT_SIZE_SP = 11f
+    const val MAX_FONT_SIZE_SP = 38f
+    const val FONT_SIZE_STEP_SP = 0.5f
+
+    const val MIN_LINE_HEIGHT = 1.15f
+    const val MAX_LINE_HEIGHT = 2.25f
+    const val LINE_HEIGHT_STEP = 0.05f
+
+    const val MIN_MARGIN_SCALE = 0.25f
+    const val MAX_MARGIN_SCALE = 2.25f
+    const val MARGIN_SCALE_STEP = 0.05f
+}
+
 @Serializable
 data class LastReadPosition(
     val bookId: Int = 1,
@@ -56,6 +81,8 @@ data class LastReadPosition(
     val blockId: Int = 0,
     /** Proportional offset (0f..1f) inside [blockId] so mid-paragraph restoration survives rotation & font changes. */
     val blockScrollFraction: Float = 0f,
+    /** Exact raw character offset inside [blockId] for deterministic pagination reflow anchoring. */
+    val charOffset: Int = 0,
 )
 
 @Serializable
@@ -80,6 +107,10 @@ data class ReaderSettingsSnapshot(
     val copyFormat: String = CopyFormat.WITH_CITATION.name,
     val keepScreenAwake: Boolean = true,
     val brightnessOverride: Float = -1f,
+    val chapterNumeralStyle: String = ChapterNumeralStyle.MARGIN.name,
+    val pageTapMode: String = PageTapMode.SWIPE_ONLY.name,
+    val pickerCompactGrid: Boolean = false,
+    val pickerPickVerseMode: Boolean = false,
     val lastRead: LastReadPosition = LastReadPosition(),
 )
 
@@ -104,6 +135,10 @@ data class ReaderSettings(
     val copyFormat: CopyFormat = CopyFormat.WITH_CITATION,
     val keepScreenAwake: Boolean = true,
     val brightnessOverride: Float = -1f,
+    val chapterNumeralStyle: ChapterNumeralStyle = ChapterNumeralStyle.MARGIN,
+    val pageTapMode: PageTapMode = PageTapMode.SWIPE_ONLY,
+    val pickerCompactGrid: Boolean = false,
+    val pickerPickVerseMode: Boolean = false,
     val lastRead: LastReadPosition = LastReadPosition(),
 ) {
     fun toSnapshot(): ReaderSettingsSnapshot = ReaderSettingsSnapshot(
@@ -127,6 +162,10 @@ data class ReaderSettings(
         copyFormat = copyFormat.name,
         keepScreenAwake = keepScreenAwake,
         brightnessOverride = brightnessOverride,
+        chapterNumeralStyle = chapterNumeralStyle.name,
+        pageTapMode = pageTapMode.name,
+        pickerCompactGrid = pickerCompactGrid,
+        pickerPickVerseMode = pickerPickVerseMode,
         lastRead = lastRead,
     )
 }
@@ -154,6 +193,10 @@ class ReaderPreferencesRepository(private val context: Context) {
         val COPY_FORMAT = stringPreferencesKey("copy_format")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
         val BRIGHTNESS_OVERRIDE = floatPreferencesKey("brightness_override")
+        val CHAPTER_NUMERAL_STYLE = stringPreferencesKey("chapter_numeral_style")
+        val PAGE_TAP_MODE = stringPreferencesKey("page_tap_mode")
+        val PICKER_COMPACT_GRID = booleanPreferencesKey("picker_compact_grid")
+        val PICKER_PICK_VERSE_MODE = booleanPreferencesKey("picker_pick_verse_mode")
 
         val LAST_BOOK_ID = intPreferencesKey("last_book_id")
         val LAST_BOOK_NAME = stringPreferencesKey("last_book_name")
@@ -161,6 +204,7 @@ class ReaderPreferencesRepository(private val context: Context) {
         val LAST_VERSE = intPreferencesKey("last_verse")
         val LAST_BLOCK_ID = intPreferencesKey("last_block_id")
         val LAST_SCROLL_FRACTION = floatPreferencesKey("last_scroll_fraction")
+        val LAST_CHAR_OFFSET = intPreferencesKey("last_char_offset")
     }
 
     val settingsFlow: Flow<ReaderSettings> = context.readerDataStore.data.map { prefs ->
@@ -170,9 +214,18 @@ class ReaderPreferencesRepository(private val context: Context) {
             preferredLightTheme = enumOrDefault(prefs[Keys.LIGHT_THEME], ReadingTheme.WARM_CREAM),
             preferredDarkTheme = enumOrDefault(prefs[Keys.DARK_THEME], ReadingTheme.SOFT_CHARCOAL),
             fontChoice = enumOrDefault(prefs[Keys.FONT_CHOICE], FontChoice.LITERATA),
-            fontSizeSp = (prefs[Keys.FONT_SIZE_SP] ?: 17.5f).coerceIn(14f, 30f),
-            lineHeightMultiplier = (prefs[Keys.LINE_HEIGHT] ?: 1.58f).coerceIn(1.4f, 1.8f),
-            marginScale = (prefs[Keys.MARGIN_SCALE] ?: 1.0f).coerceIn(0.75f, 1.35f),
+            fontSizeSp = (prefs[Keys.FONT_SIZE_SP] ?: 17.5f).coerceIn(
+                ReaderBounds.MIN_FONT_SIZE_SP,
+                ReaderBounds.MAX_FONT_SIZE_SP,
+            ),
+            lineHeightMultiplier = (prefs[Keys.LINE_HEIGHT] ?: 1.58f).coerceIn(
+                ReaderBounds.MIN_LINE_HEIGHT,
+                ReaderBounds.MAX_LINE_HEIGHT,
+            ),
+            marginScale = (prefs[Keys.MARGIN_SCALE] ?: 1.0f).coerceIn(
+                ReaderBounds.MIN_MARGIN_SCALE,
+                ReaderBounds.MAX_MARGIN_SCALE,
+            ),
             readingMode = enumOrDefault(prefs[Keys.READING_MODE], ReadingMode.SCROLL),
             redLetterEnabled = prefs[Keys.RED_LETTER] ?: true,
             justifyText = prefs[Keys.JUSTIFY_TEXT] ?: true,
@@ -185,6 +238,10 @@ class ReaderPreferencesRepository(private val context: Context) {
             copyFormat = enumOrDefault(prefs[Keys.COPY_FORMAT], CopyFormat.WITH_CITATION),
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: true,
             brightnessOverride = prefs[Keys.BRIGHTNESS_OVERRIDE] ?: -1f,
+            chapterNumeralStyle = enumOrDefault(prefs[Keys.CHAPTER_NUMERAL_STYLE], ChapterNumeralStyle.MARGIN),
+            pageTapMode = enumOrDefault(prefs[Keys.PAGE_TAP_MODE], PageTapMode.SWIPE_ONLY),
+            pickerCompactGrid = prefs[Keys.PICKER_COMPACT_GRID] ?: false,
+            pickerPickVerseMode = prefs[Keys.PICKER_PICK_VERSE_MODE] ?: false,
             lastRead = LastReadPosition(
                 bookId = prefs[Keys.LAST_BOOK_ID] ?: 1,
                 bookName = prefs[Keys.LAST_BOOK_NAME] ?: "Genesis",
@@ -192,6 +249,7 @@ class ReaderPreferencesRepository(private val context: Context) {
                 verseNumber = prefs[Keys.LAST_VERSE] ?: 1,
                 blockId = prefs[Keys.LAST_BLOCK_ID] ?: 0,
                 blockScrollFraction = (prefs[Keys.LAST_SCROLL_FRACTION] ?: 0f).coerceIn(0f, 0.98f),
+                charOffset = (prefs[Keys.LAST_CHAR_OFFSET] ?: 0).coerceAtLeast(0),
             ),
         )
     }
@@ -205,9 +263,18 @@ class ReaderPreferencesRepository(private val context: Context) {
             it[Keys.LIGHT_THEME] = enumOrDefault(snapshot.preferredLightTheme, ReadingTheme.WARM_CREAM).name
             it[Keys.DARK_THEME] = enumOrDefault(snapshot.preferredDarkTheme, ReadingTheme.SOFT_CHARCOAL).name
             it[Keys.FONT_CHOICE] = enumOrDefault(snapshot.fontChoice, FontChoice.LITERATA).name
-            it[Keys.FONT_SIZE_SP] = snapshot.fontSizeSp.coerceIn(14f, 30f)
-            it[Keys.LINE_HEIGHT] = snapshot.lineHeightMultiplier.coerceIn(1.4f, 1.8f)
-            it[Keys.MARGIN_SCALE] = snapshot.marginScale.coerceIn(0.75f, 1.35f)
+            it[Keys.FONT_SIZE_SP] = snapshot.fontSizeSp.coerceIn(
+                ReaderBounds.MIN_FONT_SIZE_SP,
+                ReaderBounds.MAX_FONT_SIZE_SP,
+            )
+            it[Keys.LINE_HEIGHT] = snapshot.lineHeightMultiplier.coerceIn(
+                ReaderBounds.MIN_LINE_HEIGHT,
+                ReaderBounds.MAX_LINE_HEIGHT,
+            )
+            it[Keys.MARGIN_SCALE] = snapshot.marginScale.coerceIn(
+                ReaderBounds.MIN_MARGIN_SCALE,
+                ReaderBounds.MAX_MARGIN_SCALE,
+            )
             it[Keys.READING_MODE] = enumOrDefault(snapshot.readingMode, ReadingMode.SCROLL).name
             it[Keys.RED_LETTER] = snapshot.redLetterEnabled
             it[Keys.JUSTIFY_TEXT] = snapshot.justifyText
@@ -220,12 +287,17 @@ class ReaderPreferencesRepository(private val context: Context) {
             it[Keys.COPY_FORMAT] = enumOrDefault(snapshot.copyFormat, CopyFormat.WITH_CITATION).name
             it[Keys.KEEP_SCREEN_AWAKE] = snapshot.keepScreenAwake
             it[Keys.BRIGHTNESS_OVERRIDE] = snapshot.brightnessOverride
+            it[Keys.CHAPTER_NUMERAL_STYLE] = enumOrDefault(snapshot.chapterNumeralStyle, ChapterNumeralStyle.MARGIN).name
+            it[Keys.PAGE_TAP_MODE] = enumOrDefault(snapshot.pageTapMode, PageTapMode.SWIPE_ONLY).name
+            it[Keys.PICKER_COMPACT_GRID] = snapshot.pickerCompactGrid
+            it[Keys.PICKER_PICK_VERSE_MODE] = snapshot.pickerPickVerseMode
             it[Keys.LAST_BOOK_ID] = snapshot.lastRead.bookId
             it[Keys.LAST_BOOK_NAME] = snapshot.lastRead.bookName
             it[Keys.LAST_CHAPTER] = snapshot.lastRead.chapterNumber
             it[Keys.LAST_VERSE] = snapshot.lastRead.verseNumber
             it[Keys.LAST_BLOCK_ID] = snapshot.lastRead.blockId
             it[Keys.LAST_SCROLL_FRACTION] = snapshot.lastRead.blockScrollFraction.coerceIn(0f, 0.98f)
+            it[Keys.LAST_CHAR_OFFSET] = snapshot.lastRead.charOffset.coerceAtLeast(0)
         }
     }
 
@@ -252,15 +324,21 @@ class ReaderPreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateFontSize(sizeSp: Float) {
-        context.readerDataStore.edit { it[Keys.FONT_SIZE_SP] = sizeSp.coerceIn(14f, 30f) }
+        context.readerDataStore.edit {
+            it[Keys.FONT_SIZE_SP] = sizeSp.coerceIn(ReaderBounds.MIN_FONT_SIZE_SP, ReaderBounds.MAX_FONT_SIZE_SP)
+        }
     }
 
     suspend fun updateLineHeight(multiplier: Float) {
-        context.readerDataStore.edit { it[Keys.LINE_HEIGHT] = multiplier.coerceIn(1.4f, 1.8f) }
+        context.readerDataStore.edit {
+            it[Keys.LINE_HEIGHT] = multiplier.coerceIn(ReaderBounds.MIN_LINE_HEIGHT, ReaderBounds.MAX_LINE_HEIGHT)
+        }
     }
 
     suspend fun updateMarginScale(scale: Float) {
-        context.readerDataStore.edit { it[Keys.MARGIN_SCALE] = scale.coerceIn(0.75f, 1.35f) }
+        context.readerDataStore.edit {
+            it[Keys.MARGIN_SCALE] = scale.coerceIn(ReaderBounds.MIN_MARGIN_SCALE, ReaderBounds.MAX_MARGIN_SCALE)
+        }
     }
 
     suspend fun updateReadingMode(mode: ReadingMode) {
@@ -311,6 +389,22 @@ class ReaderPreferencesRepository(private val context: Context) {
         context.readerDataStore.edit { it[Keys.BRIGHTNESS_OVERRIDE] = value }
     }
 
+    suspend fun updateChapterNumeralStyle(style: ChapterNumeralStyle) {
+        context.readerDataStore.edit { it[Keys.CHAPTER_NUMERAL_STYLE] = style.name }
+    }
+
+    suspend fun updatePageTapMode(mode: PageTapMode) {
+        context.readerDataStore.edit { it[Keys.PAGE_TAP_MODE] = mode.name }
+    }
+
+    suspend fun updatePickerCompactGrid(compact: Boolean) {
+        context.readerDataStore.edit { it[Keys.PICKER_COMPACT_GRID] = compact }
+    }
+
+    suspend fun updatePickerPickVerseMode(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.PICKER_PICK_VERSE_MODE] = enabled }
+    }
+
     suspend fun saveLastRead(position: LastReadPosition) {
         context.readerDataStore.edit {
             it[Keys.LAST_BOOK_ID] = position.bookId
@@ -319,6 +413,7 @@ class ReaderPreferencesRepository(private val context: Context) {
             it[Keys.LAST_VERSE] = position.verseNumber
             it[Keys.LAST_BLOCK_ID] = position.blockId
             it[Keys.LAST_SCROLL_FRACTION] = position.blockScrollFraction.coerceIn(0f, 0.98f)
+            it[Keys.LAST_CHAR_OFFSET] = position.charOffset.coerceAtLeast(0)
         }
     }
 

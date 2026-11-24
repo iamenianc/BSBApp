@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -35,17 +36,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.bsbapp.data.prefs.CanonOrder
+import com.bsbapp.data.prefs.ChapterNumeralStyle
 import com.bsbapp.data.prefs.CopyFormat
 import com.bsbapp.data.prefs.FontChoice
+import com.bsbapp.data.prefs.PageTapMode
+import com.bsbapp.data.prefs.ReaderBounds
 import com.bsbapp.data.prefs.ReaderPreferencesRepository
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingMode
@@ -61,6 +68,8 @@ import com.bsbapp.ui.theme.EditorialIcons
 import com.bsbapp.ui.theme.LocalBsbPalette
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -146,16 +155,16 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .defaultMinSize(minHeight = 56.dp)
                 .background(palette.surface)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -164,6 +173,8 @@ fun SettingsScreen(
                 Spacer(Modifier.width(4.dp))
                 BasicText(
                     text = "Typography & Display",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     style = TextStyle(fontFamily = fontFamily, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = palette.ink),
                 )
             }
@@ -211,27 +222,33 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(5.dp))
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ReadingTheme.entries.filter { !it.isDark }.forEach { lightOpt ->
                             val active = settings.preferredLightTheme == lightOpt
-                            BasicText(
-                                text = lightOpt.label,
-                                style = TextStyle(
-                                    fontFamily = fontFamily,
-                                    fontSize = 12.sp,
-                                    color = if (active) palette.accent else palette.ink,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
+                            Box(
                                 modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
-                                    .border(1.dp, if (active) palette.accent else palette.hairline)
+                                    .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                                     .clickable {
                                         readerViewModel.updatePreferredLightDarkThemes(lightOpt, settings.preferredDarkTheme)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BasicText(
+                                    text = lightOpt.shortLabel,
+                                    style = TextStyle(
+                                        fontFamily = fontFamily,
+                                        fontSize = 12.5.sp,
+                                        color = if (active) palette.accent else palette.ink,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -241,33 +258,39 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(5.dp))
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ReadingTheme.entries.filter { it.isDark }.forEach { darkOpt ->
                             val active = settings.preferredDarkTheme == darkOpt
-                            BasicText(
-                                text = darkOpt.label,
-                                style = TextStyle(
-                                    fontFamily = fontFamily,
-                                    fontSize = 12.sp,
-                                    color = if (active) palette.accent else palette.ink,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
+                            Box(
                                 modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
-                                    .border(1.dp, if (active) palette.accent else palette.hairline)
+                                    .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                                     .clickable {
                                         readerViewModel.updatePreferredLightDarkThemes(settings.preferredLightTheme, darkOpt)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BasicText(
+                                    text = darkOpt.shortLabel,
+                                    style = TextStyle(
+                                        fontFamily = fontFamily,
+                                        fontSize = 12.5.sp,
+                                        color = if (active) palette.accent else palette.ink,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 2. Typeface & Measure (Rules 1, 2, 3, 4)
+            // 2. Typeface & Measure (Wide ranges synced with LiveDisplaySheet)
             SettingsSection("TYPOGRAPHY", fontFamily) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FontChoice.entries.forEach { choice ->
@@ -275,14 +298,16 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
-                                .border(1.dp, if (active) palette.accent else palette.hairline)
+                                .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                                 .clickable { readerViewModel.updateFontChoice(choice) }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 BasicText(
                                     text = choice.label,
                                     style = TextStyle(
@@ -305,13 +330,18 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
+                val formattedSizeSp = if (abs(settings.fontSizeSp - settings.fontSizeSp.roundToInt()) < 0.05f) {
+                    "${settings.fontSizeSp.roundToInt()} sp"
+                } else {
+                    String.format(Locale.US, "%.1f sp", settings.fontSizeSp)
+                }
                 EditorialSliderControl(
                     label = "Type Size",
-                    valueText = "${settings.fontSizeSp.roundToInt()} sp",
+                    valueText = formattedSizeSp,
                     badgeText = if (effectiveSp >= 24f) "Large-Print mode active" else null,
                     value = settings.fontSizeSp,
-                    valueRange = 14f..28f,
-                    stepDelta = 1f,
+                    valueRange = ReaderBounds.MIN_FONT_SIZE_SP..ReaderBounds.MAX_FONT_SIZE_SP,
+                    stepDelta = ReaderBounds.FONT_SIZE_STEP_SP,
                     fontFamily = fontFamily,
                     onLivePreview = { readerViewModel.previewFontSize(it) },
                     onCommit = { readerViewModel.updateFontSize(it) },
@@ -320,10 +350,10 @@ fun SettingsScreen(
                 Spacer(Modifier.height(6.dp))
                 EditorialSliderControl(
                     label = "Line Spacing",
-                    valueText = "${String.format("%.2f", settings.lineHeightMultiplier)}×",
+                    valueText = "${String.format(Locale.US, "%.2f", settings.lineHeightMultiplier)}×",
                     value = settings.lineHeightMultiplier,
-                    valueRange = 1.45f..1.75f,
-                    stepDelta = 0.05f,
+                    valueRange = ReaderBounds.MIN_LINE_HEIGHT..ReaderBounds.MAX_LINE_HEIGHT,
+                    stepDelta = ReaderBounds.LINE_HEIGHT_STEP,
                     fontFamily = fontFamily,
                     onLivePreview = { readerViewModel.previewLineHeight(it) },
                     onCommit = { readerViewModel.updateLineHeight(it) },
@@ -334,8 +364,8 @@ fun SettingsScreen(
                     label = "Page Margins",
                     valueText = "${(settings.marginScale * 100).roundToInt()}%",
                     value = settings.marginScale,
-                    valueRange = 0.75f..1.35f,
-                    stepDelta = 0.05f,
+                    valueRange = ReaderBounds.MIN_MARGIN_SCALE..ReaderBounds.MAX_MARGIN_SCALE,
+                    stepDelta = ReaderBounds.MARGIN_SCALE_STEP,
                     fontFamily = fontFamily,
                     onLivePreview = { readerViewModel.previewMarginScale(it) },
                     onCommit = { readerViewModel.updateMarginScale(it) },
@@ -343,14 +373,14 @@ fun SettingsScreen(
 
                 SettingToggleRow(
                     title = "Justified Prose & Hyphenation",
-                    subtitle = "Balanced inter-word spacing; gracefully switches to ragged-right in large print",
+                    subtitle = "Balanced inter-word spacing; gracefully switches to ragged-right in narrow columns or large print",
                     checked = settings.justifyText,
                     fontFamily = fontFamily,
                     onToggle = { readerViewModel.updateJustifyText(it) },
                 )
             }
 
-            // 3. Reading Flow, Brightness & E-Ink (Rules 12, 15, 18)
+            // 3. Reading Flow, Page-Turn Taps, Chapter Numerals, Brightness & E-Ink
             SettingsSection("READING FLOW & DISPLAY", fontFamily) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -361,19 +391,107 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
-                                .border(1.dp, if (active) palette.accent else palette.hairline)
+                                .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                                 .clickable { readerViewModel.updateReadingMode(mode) }
-                                .padding(vertical = 11.dp),
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             BasicText(
                                 text = mode.label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(
                                     fontFamily = fontFamily,
                                     fontSize = 13.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (active) palette.accent else palette.ink,
+                                    textAlign = TextAlign.Center,
+                                ),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+
+                BasicText(
+                    text = "Page-Turn Taps",
+                    style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, color = palette.ink),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PageTapMode.entries.forEach { mode ->
+                        val active = settings.pageTapMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
+                                .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
+                                .clickable { readerViewModel.updatePageTapMode(mode) }
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = mode.label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) palette.accent else palette.ink,
+                                    textAlign = TextAlign.Center,
+                                ),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    text = settings.pageTapMode.subtitle,
+                    style = TextStyle(fontFamily = fontFamily, fontSize = 11.5.sp, color = palette.inkSecondary),
+                )
+                Spacer(Modifier.height(12.dp))
+
+                BasicText(
+                    text = "Chapter Numerals",
+                    style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, color = palette.ink),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChapterNumeralStyle.entries.forEach { style ->
+                        val active = settings.chapterNumeralStyle == style
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
+                                .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
+                                .clickable { readerViewModel.updateChapterNumeralStyle(style) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = style.label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) palette.accent else palette.ink,
+                                    textAlign = TextAlign.Center,
                                 ),
                             )
                         }
@@ -454,18 +572,23 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
-                                .border(1.dp, if (active) palette.accent else palette.hairline)
+                                .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                                 .clickable { readerViewModel.updateCanonOrder(order) }
-                                .padding(vertical = 10.dp),
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             BasicText(
                                 text = order.label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(
                                     fontFamily = fontFamily,
                                     fontSize = 12.5.sp,
                                     color = if (active) palette.accent else palette.ink,
+                                    textAlign = TextAlign.Center,
                                 ),
                             )
                         }
@@ -484,18 +607,23 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(if (active) palette.accentSubtle else palette.surfaceSubtle)
-                                .border(1.dp, if (active) palette.accent else palette.hairline)
+                                .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                                 .clickable { readerViewModel.updateCopyFormat(fmt) }
-                                .padding(vertical = 9.dp, horizontal = 4.dp),
+                                .padding(vertical = 10.dp, horizontal = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             BasicText(
                                 text = fmt.label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(
                                     fontFamily = fontFamily,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     color = if (active) palette.accent else palette.ink,
+                                    textAlign = TextAlign.Center,
                                 ),
                             )
                         }
@@ -612,10 +740,13 @@ private fun BackupActionButton(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(6.dp))
             .background(palette.surfaceSubtle)
-            .border(1.dp, palette.hairline)
+            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         BasicText(
             text = label,

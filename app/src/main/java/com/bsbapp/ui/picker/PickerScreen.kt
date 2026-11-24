@@ -48,11 +48,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -108,20 +111,23 @@ fun PickerScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Flat editorial top bar
+        // Flat editorial top bar (fontScale-safe minHeight = 56.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .defaultMinSize(minHeight = 56.dp)
                 .background(palette.surface)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable {
                             when {
                                 state.selectedChapterForVerses != null -> viewModel.clearSelectedChapter()
@@ -147,6 +153,8 @@ fun PickerScreen(
                 }
                 BasicText(
                     text = titleText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     style = TextStyle(
                         fontFamily = fontFamily,
                         fontSize = 17.sp,
@@ -158,24 +166,32 @@ fun PickerScreen(
 
             if (state.selectedBook == null) {
                 Row(
-                    modifier = Modifier.border(1.dp, palette.hairline),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .border(1.dp, palette.hairline, RoundedCornerShape(6.dp)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CanonOrder.entries.forEach { order ->
                         val active = state.canonOrder == order
-                        BasicText(
-                            text = if (order == CanonOrder.PROTESTANT) "Protestant" else "Tanakh",
-                            style = TextStyle(
-                                fontFamily = fontFamily,
-                                fontSize = 11.5.sp,
-                                color = if (active) palette.paper else palette.inkSecondary,
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                            ),
+                        Box(
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .background(if (active) palette.ink else palette.paper)
                                 .clickable { viewModel.toggleCanonOrder(order) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = if (order == CanonOrder.PROTESTANT) "Protestant" else "Tanakh",
+                                maxLines = 1,
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = 12.sp,
+                                    color = if (active) palette.paper else palette.inkSecondary,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -230,7 +246,7 @@ fun PickerScreen(
                     if (state.quickRefInput.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(48.dp)
                                 .clickable { viewModel.onQuickRefChanged("") },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -238,7 +254,7 @@ fun PickerScreen(
                                 imageVector = EditorialIcons.Close,
                                 contentDescription = "Clear filter",
                                 tint = palette.inkMuted,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -286,6 +302,8 @@ fun PickerScreen(
                         canonOrder = state.canonOrder,
                         currentBookId = currentBookId,
                         filterQuery = state.quickRefInput,
+                        compactGrid = state.compactGridMode,
+                        onToggleCompactGrid = { viewModel.toggleCompactGridMode() },
                         fontFamily = fontFamily,
                         onBookClick = { viewModel.selectBook(it) },
                     )
@@ -307,6 +325,8 @@ fun PickerScreen(
                         currentChapter = currentChapter,
                         pericopes = state.pericopes,
                         showPericopesTab = state.showPericopesTab,
+                        pickVerseMode = state.pickVerseMode,
+                        onTogglePickVerseMode = { viewModel.togglePickVerseMode() },
                         fontFamily = fontFamily,
                         onSwitchTab = { viewModel.setPericopesTab(it) },
                         onContinueProgress = { ch, v -> navigateAndReset(selected.id, ch, v) },
@@ -327,13 +347,18 @@ private fun BookListSection(
     canonOrder: CanonOrder,
     currentBookId: Int,
     filterQuery: String,
+    compactGrid: Boolean,
+    onToggleCompactGrid: () -> Unit,
     fontFamily: androidx.compose.ui.text.font.FontFamily,
     onBookClick: (BookEntity) -> Unit,
 ) {
     val palette = LocalBsbPalette.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var compactGrid by remember { mutableStateOf(false) }
+    val fontScale = LocalDensity.current.fontScale
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    // Automatic 1-column fallback at large fontScale (>= 1.5x) on narrow phones (Item #15)
+    val effectiveCompactGrid = compactGrid && !(fontScale >= 1.5f && screenWidthDp < 420)
 
     // Item 5: Live book-name filtering when typing in the top quick-jump bar
     val trimmedQuery = filterQuery.trim()
@@ -361,41 +386,41 @@ private fun BookListSection(
         )
     }.filter { it.second.isNotEmpty() }
 
-    val sectionHeaderIndex = remember(grouped, compactGrid) {
+    val sectionHeaderIndex = remember(grouped, effectiveCompactGrid) {
         val map = LinkedHashMap<String, Int>()
         var idx = 0
         for ((title, list) in grouped) {
             map[title] = idx
-            idx += 1 + if (compactGrid) (list.size + 1) / 2 else list.size
+            idx += 1 + if (effectiveCompactGrid) (list.size + 1) / 2 else list.size
         }
         map
     }
 
     // Item 5: Auto-scroll to currentBookId on launch
-    LaunchedEffect(books.size, canonOrder, currentBookId, compactGrid) {
+    LaunchedEffect(books.size, canonOrder, currentBookId, effectiveCompactGrid) {
         if (bookNameQuery.isEmpty() && grouped.isNotEmpty()) {
             var flatIdx = 0
             for ((_, list) in grouped) {
                 flatIdx++ // section header item
                 val hit = list.indexOfFirst { it.id == currentBookId }
                 if (hit >= 0) {
-                    val rowOffset = if (compactGrid) hit / 2 else hit
+                    val rowOffset = if (effectiveCompactGrid) hit / 2 else hit
                     listState.scrollToItem((flatIdx + rowOffset - 1).coerceAtLeast(0))
                     break
                 }
-                flatIdx += if (compactGrid) (list.size + 1) / 2 else list.size
+                flatIdx += if (effectiveCompactGrid) (list.size + 1) / 2 else list.size
             }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Testament / Tanakh quick-jump pills + compact 2-column grid toggle (Polish #9)
+        // Testament / Tanakh quick-jump pills + compact 2-column grid toggle (>= 48dp targets)
         if (grouped.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.paper)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -411,6 +436,7 @@ private fun BookListSection(
                         }
                         Box(
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(palette.surfaceSubtle)
                                 .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
@@ -419,13 +445,14 @@ private fun BookListSection(
                                         scope.launch { listState.animateScrollToItem(targetIdx) }
                                     }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             BasicText(
                                 text = chipLabel,
                                 style = TextStyle(
                                     fontFamily = fontFamily,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.inkSecondary,
                                 ),
@@ -435,17 +462,19 @@ private fun BookListSection(
                 }
                 Box(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (compactGrid) palette.accentSubtle else palette.surfaceSubtle)
                         .border(1.dp, if (compactGrid) palette.accent else palette.hairline, RoundedCornerShape(14.dp))
-                        .clickable { compactGrid = !compactGrid }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .clickable(onClick = onToggleCompactGrid)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
                         text = if (compactGrid) "2-Col" else "List",
                         style = TextStyle(
                             fontFamily = fontFamily,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (compactGrid) palette.accent else palette.inkSecondary,
                         ),
@@ -476,7 +505,7 @@ private fun BookListSection(
                             .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
                     )
                 }
-                if (compactGrid) {
+                if (effectiveCompactGrid) {
                     val pairs = sectionBooks.chunked(2)
                     items(items = pairs, key = { pair -> "grid_${pair.first().id}" }) { pair ->
                         Row(
@@ -491,7 +520,7 @@ private fun BookListSection(
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 46.dp)
+                                        .defaultMinSize(minHeight = 52.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (isCurrent) palette.accentSubtle else palette.surfaceSubtle)
                                         .border(
@@ -500,13 +529,14 @@ private fun BookListSection(
                                             shape = RoundedCornerShape(6.dp),
                                         )
                                         .clickable { onBookClick(book) }
-                                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                                        .padding(horizontal = 11.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     BasicText(
                                         text = book.name,
-                                        maxLines = 1,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                         style = TextStyle(
                                             fontFamily = fontFamily,
                                             fontSize = 14.sp,
@@ -605,6 +635,8 @@ private fun BookChapterAndPericopeView(
     currentChapter: Int,
     pericopes: List<com.bsbapp.data.bible.BlockEntity>,
     showPericopesTab: Boolean,
+    pickVerseMode: Boolean,
+    onTogglePickVerseMode: () -> Unit,
     fontFamily: androidx.compose.ui.text.font.FontFamily,
     onSwitchTab: (Boolean) -> Unit,
     onContinueProgress: (chapter: Int, verse: Int) -> Unit,
@@ -614,7 +646,7 @@ private fun BookChapterAndPericopeView(
 ) {
     val palette = LocalBsbPalette.current
     val instantCut = LocalInstantCutMotion.current
-    var pickVerseMode by remember { mutableStateOf(false) }
+    val fontScale = LocalDensity.current.fontScale
     val pagerState = rememberPagerState(initialPage = if (showPericopesTab) 1 else 0, pageCount = { 2 })
 
     LaunchedEffect(showPericopesTab) {
@@ -677,22 +709,22 @@ private fun BookChapterAndPericopeView(
                     TabLink("Sections (${pericopes.size})", showPericopesTab, fontFamily) { onSwitchTab(true) }
                 }
                 if (!showPericopesTab) {
-                    // Item 5: Toggle 1-tap chapter jump vs Pick Verse drill-down
+                    // Toggle 1-tap chapter jump vs Pick Verse drill-down (>= 48dp)
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 32.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (pickVerseMode) palette.accent else palette.paper)
                             .border(1.dp, if (pickVerseMode) palette.accent else palette.hairline, RoundedCornerShape(16.dp))
-                            .clickable { pickVerseMode = !pickVerseMode }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .clickable(onClick = onTogglePickVerseMode)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         BasicText(
                             text = if (pickVerseMode) "Pick Verse: On" else "Pick Verse",
                             style = TextStyle(
                                 fontFamily = fontFamily,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (pickVerseMode) FontWeight.Medium else FontWeight.Normal,
                                 color = if (pickVerseMode) palette.paper else palette.inkSecondary,
                             ),
@@ -711,6 +743,7 @@ private fun BookChapterAndPericopeView(
             if (page == 0) {
                 val chapters = (1..book.chapterCount).toList()
                 val lastCh = bookProgress?.chapterNumber
+                val chapterCellMinDp = (62f * fontScale.coerceAtLeast(1f)).coerceAtMost(112f).dp
                 Column(modifier = Modifier.fillMaxSize()) {
                     BasicText(
                         text = if (pickVerseMode) {
@@ -722,7 +755,7 @@ private fun BookChapterAndPericopeView(
                         modifier = Modifier.padding(start = 18.dp, top = 10.dp, bottom = 2.dp),
                     )
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 62.dp),
+                        columns = GridCells.Adaptive(minSize = chapterCellMinDp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -733,14 +766,16 @@ private fun BookChapterAndPericopeView(
                             Box(
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(if (isCurrent) palette.accentSubtle else palette.surfaceSubtle)
-                                    .border(1.dp, if (isCurrent) palette.accent else palette.hairline)
+                                    .border(1.dp, if (isCurrent) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                                     .combinedClickable(
                                         onClick = {
                                             if (pickVerseMode) onSelectChapterForVerses(ch) else onDirectOpenChapter(ch)
                                         },
                                         onLongClick = { onSelectChapterForVerses(ch) },
-                                    ),
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 BasicText(
@@ -818,6 +853,8 @@ private fun VerseGridView(
     onSelectVerse: (Int) -> Unit,
 ) {
     val palette = LocalBsbPalette.current
+    val fontScale = LocalDensity.current.fontScale
+    val verseCellMinDp = (56f * fontScale.coerceAtLeast(1f)).coerceAtMost(104f).dp
     val verses = (1..chapter.verseCount.coerceAtLeast(1)).toList()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -849,7 +886,7 @@ private fun VerseGridView(
         )
 
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 56.dp),
+            columns = GridCells.Adaptive(minSize = verseCellMinDp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -859,9 +896,11 @@ private fun VerseGridView(
                 Box(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .background(palette.surfaceSubtle)
-                        .border(1.dp, palette.hairline)
-                        .clickable { onSelectVerse(v) },
+                        .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                        .clickable { onSelectVerse(v) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
@@ -890,9 +929,11 @@ private fun TabLink(
     val palette = LocalBsbPalette.current
     Column(
         modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         BasicText(
             text = label,

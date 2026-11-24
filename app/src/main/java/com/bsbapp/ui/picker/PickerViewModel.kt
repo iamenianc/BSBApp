@@ -61,6 +61,8 @@ class PickerViewModel(
                         books = books,
                         canonOrder = settings.canonOrder,
                         activeSectionFilter = sectionReset,
+                        compactGridMode = settings.pickerCompactGrid,
+                        pickVerseMode = settings.pickerPickVerseMode,
                         filteredBooks = filterBooks(books, state.quickRefInput, sectionReset, settings.canonOrder),
                         parsedQuickRef = parsed,
                     )
@@ -106,11 +108,15 @@ class PickerViewModel(
     }
 
     fun toggleCompactGridMode() {
-        _uiState.update { it.copy(compactGridMode = !it.compactGridMode) }
+        val next = !_uiState.value.compactGridMode
+        _uiState.update { it.copy(compactGridMode = next) }
+        viewModelScope.launch { prefsRepo.updatePickerCompactGrid(next) }
     }
 
     fun togglePickVerseMode() {
-        _uiState.update { it.copy(pickVerseMode = !it.pickVerseMode) }
+        val next = !_uiState.value.pickVerseMode
+        _uiState.update { it.copy(pickVerseMode = next) }
+        viewModelScope.launch { prefsRepo.updatePickerPickVerseMode(next) }
     }
 
     fun selectBook(book: BookEntity) {

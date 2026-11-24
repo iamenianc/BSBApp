@@ -52,6 +52,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -105,14 +107,14 @@ fun LibraryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .defaultMinSize(minHeight = 56.dp)
                     .background(palette.surface)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -121,11 +123,13 @@ fun LibraryScreen(
                 Spacer(Modifier.width(4.dp))
                 BasicText(
                     text = "Ribbons & Archive",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     style = TextStyle(fontFamily = fontFamily, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = palette.ink),
                 )
             }
 
-            // Flat hairline tab bar centered at 640dp max on wide displays
+            // Flat hairline tab bar centered at 640dp max on wide displays (>= 48dp, maxLines = 2)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -144,7 +148,7 @@ fun LibraryScreen(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .clickable {
                                     activeTab = idx
                                     scope.launch {
@@ -154,14 +158,18 @@ fun LibraryScreen(
                                 }
                                 .padding(top = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween,
                         ) {
                             BasicText(
                                 text = label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(
                                     fontFamily = fontFamily,
                                     fontSize = 13.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (active) palette.accent else palette.inkSecondary,
+                                    textAlign = TextAlign.Center,
                                 ),
                             )
                             Spacer(Modifier.height(8.dp))
@@ -273,7 +281,7 @@ fun LibraryScreen(
                                         if (state.ribbons.size > 2) {
                                             Box(
                                                 modifier = Modifier
-                                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                     .clickable { viewModel.removeRibbon(ribbon) },
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -350,7 +358,7 @@ fun LibraryScreen(
                                         Icon(EditorialIcons.Plus, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(8.dp))
                                         BasicText(
-                                            text = "Add fourth ribbon at $curBookName $currentChapter:$currentVerse",
+                                            text = "Add reading ribbon at $curBookName $currentChapter:$currentVerse",
                                             style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, color = palette.accent),
                                         )
                                     }
@@ -399,7 +407,7 @@ fun LibraryScreen(
                                             }
                                             Box(
                                                 modifier = Modifier
-                                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                     .clickable { viewModel.deleteNote(note) },
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -474,7 +482,7 @@ fun LibraryScreen(
                                         }
                                         Box(
                                             modifier = Modifier
-                                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .clickable { viewModel.deleteHighlight(hl) },
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -546,7 +554,7 @@ fun LibraryScreen(
                                         }
                                         Box(
                                             modifier = Modifier
-                                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .clickable { viewModel.deleteBookmark(bm) },
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -573,7 +581,7 @@ fun LibraryScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 44.dp)
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .clickable { onJumpToPassage(h.bookId, h.chapterNumber, h.verseNumber) }
                                         .padding(vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -624,7 +632,7 @@ fun LibraryScreen(
                     )
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clickable { viewModel.undoLastDelete() }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
@@ -636,7 +644,7 @@ fun LibraryScreen(
                                 fontSize = 12.5.sp,
                                 letterSpacing = 0.10.em,
                                 fontWeight = FontWeight.SemiBold,
-                                color = palette.accent,
+                                color = palette.onInkAccent,
                             ),
                         )
                     }
@@ -656,12 +664,12 @@ private fun RibbonActionPill(
     val palette = LocalBsbPalette.current
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clip(RoundedCornerShape(5.dp))
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(6.dp))
             .background(if (isAccent) palette.accentSubtle else palette.paper)
-            .border(1.dp, if (isAccent) palette.accent.copy(alpha = 0.45f) else palette.hairline, RoundedCornerShape(5.dp))
+            .border(1.dp, if (isAccent) palette.accent.copy(alpha = 0.45f) else palette.hairline, RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(
