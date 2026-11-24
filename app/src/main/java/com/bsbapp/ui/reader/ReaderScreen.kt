@@ -10,6 +10,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.animateTo
+import androidx.compose.animation.core.calculateTargetValue
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,6 +27,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -844,6 +853,101 @@ private sealed interface ScrollStreamItem {
 private const val SCROLL_TOP_SENTINEL_COUNT = 1
 
 /**
+ * Smooth, gradually decelerating fling behavior for [ScrollReaderCanvas]:
+ * - Uses exponential decay with gentle paper-like friction so flings gradually slow down
+ *   without abrupt stops.
+ * - Detects upcoming chapter and book boundaries in the viewport and smoothly decelerates
+ *   to a complete stop at the boundary, requiring fresh user input to continue into the
+ *   next chapter or book.
+ */
+private class BoundaryDampedFlingBehavior(
+    private val listState: androidx.compose.foundation.lazy.LazyListState,
+    private val isBoundaryItem: (lazyItemIndex: Int) -> Boolean,
+    private val boundarySlopPx: Float,
+) : FlingBehavior {
+
+    private val decaySpec = exponentialDecay<Float>(
+        frictionMultiplier = 1.55f,
+        absVelocityThreshold = 0.5f,
+    )
+    private val boundaryEasing = CubicBezierEasing(0.16f, 0.84f, 0.30f, 1.0f)
+
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        if (abs(initialVelocity) < 15f) return initialVelocity
+
+        val direction = if (initialVelocity > 0f) 1f else -1f
+        var velocityLeft = initialVelocity
+        var lastValue = 0f
+        var boundaryTargetOffsetPx: Float? = null
+
+        AnimationState(
+            initialValue = 0f,
+            initialVelocity = initialVelocity,
+        ).animateDecay(decaySpec) {
+            val delta = value - lastValue
+            val consumed = scrollBy(delta)
+            lastValue = value
+            velocityLeft = velocity
+
+            if (abs(delta - consumed) > 0.5f) {
+                cancelAnimation()
+                return@animateDecay
+            }
+
+            // Check if a chapter or book boundary is ahead in the fling direction
+            // and would be overshot by the remaining momentum.
+            val visItems = listState.layoutInfo.visibleItemsInfo
+            val upcomingOffset = if (direction > 0f) {
+                visItems
+                    .filter { isBoundaryItem(it.index) && it.offset > boundarySlopPx }
+                    .minByOrNull { it.offset }
+                    ?.offset?.toFloat()
+            } else {
+                visItems
+                    .filter { isBoundaryItem(it.index) && it.offset < -boundarySlopPx }
+                    .maxByOrNull { it.offset }
+                    ?.offset?.toFloat()
+            }
+
+            if (upcomingOffset != null) {
+                val projectedRemaining = decaySpec.calculateTargetValue(0f, velocity)
+                val willOvershoot = if (direction > 0f) {
+                    projectedRemaining >= upcomingOffset * 0.92f
+                } else {
+                    projectedRemaining <= upcomingOffset * 0.92f
+                }
+                if (willOvershoot) {
+                    boundaryTargetOffsetPx = upcomingOffset
+                    cancelAnimation()
+                }
+            }
+        }
+
+        // Smoothly decelerate to a complete stop right at the chapter/book boundary.
+        val stopDist = boundaryTargetOffsetPx
+        if (stopDist != null && abs(stopDist) > 1f) {
+            val speed = abs(velocityLeft).coerceAtLeast(180f)
+            val durationMs = ((abs(stopDist) / speed) * 1450f).roundToInt().coerceIn(180, 480)
+            var prev = 0f
+            AnimationState(initialValue = 0f).animateTo(
+                targetValue = stopDist,
+                animationSpec = tween(durationMillis = durationMs, easing = boundaryEasing),
+            ) {
+                val step = value - prev
+                val consumed = scrollBy(step)
+                prev = value
+                if (abs(step - consumed) > 0.5f) {
+                    cancelAnimation()
+                }
+            }
+            return 0f
+        }
+
+        return velocityLeft
+    }
+}
+
+/**
  * Continuous Vertical Scroll Reader across all chapters and books:
  * - Scrolls seamlessly across chapter boundaries AND into adjacent books without buttons.
  * - Uses a 1dp top sentinel so prepending the previous book preserves scroll position atomically by key.
@@ -908,6 +1012,42 @@ private fun ScrollReaderCanvas(
         result
     }
 
+    val boundaryLazyIndices = remember(streamItems) {
+        val set = HashSet<Int>()
+        var prevBookId: Int? = null
+        var prevChapter: Int? = null
+        for (i in streamItems.indices) {
+            when (val item = streamItems[i]) {
+                is ScrollStreamItem.BookHeader -> {
+                    set.add(SCROLL_TOP_SENTINEL_COUNT + i)
+                    prevBookId = item.bookContent.book.id
+                    prevChapter = 1
+                }
+                is ScrollStreamItem.BlockItem -> {
+                    val bId = item.bookContent.book.id
+                    val ch = item.block.chapterNumber
+                    if (prevBookId == bId && prevChapter != null && ch != prevChapter) {
+                        set.add(SCROLL_TOP_SENTINEL_COUNT + i)
+                    }
+                    prevBookId = bId
+                    prevChapter = ch
+                }
+                is ScrollStreamItem.BookEndOrnament -> Unit
+            }
+        }
+        set
+    }
+    val density = LocalDensity.current
+    val boundarySlopPx = with(density) { 24.dp.toPx() }
+    val latestBoundaryLazyIndices by rememberUpdatedState(boundaryLazyIndices)
+    val boundaryFlingBehavior = remember(listState, boundarySlopPx) {
+        BoundaryDampedFlingBehavior(
+            listState = listState,
+            isBoundaryItem = { lazyIdx -> lazyIdx in latestBoundaryLazyIndices },
+            boundarySlopPx = boundarySlopPx,
+        )
+    }
+
     val isLandscapeViewport = viewportWidthDp >= 600.dp
     var hasInitializedScroll by remember(uiState.scrollRequestNonce) { mutableStateOf(false) }
 
@@ -916,7 +1056,8 @@ private fun ScrollReaderCanvas(
             onTouchActivity()
             val vpH = listState.layoutInfo.viewportSize.height.coerceAtLeast(240)
             val stepPx = delta * vpH * 0.85f
-            if (instantCut) listState.scrollBy(stepPx) else listState.animateScrollBy(stepPx)
+            if (instantCut) listState.scrollBy(stepPx)
+            else listState.animateScrollBy(stepPx, tween(durationMillis = 320, easing = FastOutSlowInEasing))
         }
     }
 
@@ -930,7 +1071,8 @@ private fun ScrollReaderCanvas(
                 ReaderKeyCommand.NEXT_PAGE -> vpH * 0.85f
                 ReaderKeyCommand.PREV_PAGE -> -vpH * 0.85f
             }
-            if (instantCut) listState.scrollBy(stepPx) else listState.animateScrollBy(stepPx)
+            if (instantCut) listState.scrollBy(stepPx)
+            else listState.animateScrollBy(stepPx, tween(durationMillis = 320, easing = FastOutSlowInEasing))
         }
     }
 
@@ -1002,8 +1144,12 @@ private fun ScrollReaderCanvas(
         mutableStateOf(uiState.currentChapter == 1 && uiState.currentVerse <= 1)
     }
 
+    val latestChromeOrPeekVisible by rememberUpdatedState(uiState.chromeVisible || uiState.versePeek != null)
+
     LaunchedEffect(listState, streamItems, hasInitializedScroll) {
         if (streamItems.isEmpty() || !hasInitializedScroll) return@LaunchedEffect
+        var lastReportedBookId = -1
+        var lastReportedChapter = -1
         snapshotFlow {
             val firstIdx = listState.firstVisibleItemIndex
             val firstOff = listState.firstVisibleItemScrollOffset
@@ -1013,7 +1159,8 @@ private fun ScrollReaderCanvas(
             val firstItem = streamItems[mappedStreamIdx]
             val activeBookId = firstItem.bookContent.book.id
             val atHeader = firstItem is ScrollStreamItem.BookHeader && firstOff < 120
-            val frac = if (firstItem is ScrollStreamItem.BlockItem && itemH > 0) {
+            val scrolling = listState.isScrollInProgress
+            val frac = if (!scrolling && firstItem is ScrollStreamItem.BlockItem && itemH > 0) {
                 (firstOff.toFloat() / itemH.toFloat()).coerceIn(0f, 0.98f)
             } else 0f
 
@@ -1050,7 +1197,7 @@ private fun ScrollReaderCanvas(
             listOf(
                 mappedStreamIdx,
                 (frac * 100f).roundToInt(),
-                if (listState.isScrollInProgress) 1 else 0,
+                if (scrolling) 1 else 0,
                 if (atHeader) 1 else 0,
                 spanStr,
                 if (nearEnd) 1 else 0,
@@ -1074,6 +1221,22 @@ private fun ScrollReaderCanvas(
                 }
 
                 val item = streamItems.getOrNull(streamIdx)
+                val itemBookId = item?.bookContent?.book?.id ?: -1
+                val itemChapter = when (item) {
+                    is ScrollStreamItem.BookHeader -> 1
+                    is ScrollStreamItem.BlockItem -> item.block.chapterNumber
+                    is ScrollStreamItem.BookEndOrnament -> item.bookContent.book.chapterCount
+                    null -> -1
+                }
+                // Avoid hammering ViewModel StateFlow on every pixel while flinging (eliminates scroll jank);
+                // commit immediately when settled, when book/chapter changes, or to dissolve open chrome/peek.
+                val shouldCommit = !scrolling ||
+                    itemBookId != lastReportedBookId ||
+                    itemChapter != lastReportedChapter ||
+                    latestChromeOrPeekVisible
+                if (!shouldCommit) return@collect
+                lastReportedBookId = itemBookId
+                lastReportedChapter = itemChapter
                 when (item) {
                     is ScrollStreamItem.BookHeader -> {
                         val firstBlk = item.bookContent.blocks.firstOrNull { it.isParallelRef == 0 }
@@ -1170,6 +1333,7 @@ private fun ScrollReaderCanvas(
         ) {
             LazyColumn(
                 state = listState,
+                flingBehavior = boundaryFlingBehavior,
                 modifier = Modifier
                     .widthIn(max = metrics.maxMeasureDp)
                     .fillMaxWidth()
