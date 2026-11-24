@@ -55,7 +55,14 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -403,6 +410,8 @@ fun psalmHeadingBlockIdsByChapter(
  * - Psalms use a dedicated small-caps heading line (`"PSALM X"`) instead of margin or drop numerals.
  * - Single-chapter books omit chapter numerals.
  */
+private val NON_DROP_NUMERAL_STYLES = setOf("q1", "q2", "qr", "li1", "li2")
+
 fun resolveChapterNumeralMode(
     bookCode: String,
     chapterCount: Int,
@@ -412,6 +421,7 @@ fun resolveChapterNumeralMode(
     charSliceStart: Int,
     chapterNumeralStyle: ChapterNumeralStyle,
     allowDropNumerals: Boolean,
+    blockStyle: String = "p",
 ): ChapterMarkerMode {
     if (bookCode == PSALMS_BOOK_CODE) return ChapterMarkerMode.NONE
     if (chapterCount <= 1) return ChapterMarkerMode.NONE
@@ -421,7 +431,8 @@ fun resolveChapterNumeralMode(
     return if (
         chapterNumeralStyle == ChapterNumeralStyle.DROP &&
         allowDropNumerals &&
-        !continuesFromPrevChapter
+        !continuesFromPrevChapter &&
+        blockStyle !in NON_DROP_NUMERAL_STYLES
     ) {
         ChapterMarkerMode.DROP_NUMERAL
     } else {
@@ -947,6 +958,7 @@ fun ScriptureParagraphBlock(
         charSliceStart = charSliceStart,
         chapterNumeralStyle = settings.chapterNumeralStyle,
         allowDropNumerals = metrics.allowDropNumerals,
+        blockStyle = block.style,
     )
     val showChapterDropNumeral = chapterMarkerMode == ChapterMarkerMode.DROP_NUMERAL
     val showMarginChapterNumeral = chapterMarkerMode == ChapterMarkerMode.MARGIN_NUMERAL
@@ -1919,16 +1931,48 @@ private fun RightGutterSiglaColumn(
 ) {
     val palette = LocalBsbPalette.current
     val density = LocalDensity.current
-    Box(
+    val zeroIntrinsicHeightPolicy = remember {
+        object : MeasurePolicy {
+            override fun MeasureScope.measure(
+                measurables: List<Measurable>,
+                constraints: Constraints,
+            ): MeasureResult {
+                val childConstraints = constraints.copy(
+                    minWidth = 0,
+                    minHeight = 0,
+                    maxWidth = Constraints.Infinity,
+                    maxHeight = Constraints.Infinity,
+                )
+                val placeables = measurables.map { it.measure(childConstraints) }
+                val w = constraints.minWidth
+                val h = constraints.minHeight
+                return layout(w, h) {
+                    placeables.forEach { it.place(0, 0) }
+                }
+            }
+
+            override fun IntrinsicMeasureScope.minIntrinsicHeight(
+                measurables: List<IntrinsicMeasurable>,
+                width: Int,
+            ): Int = 0
+
+            override fun IntrinsicMeasureScope.maxIntrinsicHeight(
+                measurables: List<IntrinsicMeasurable>,
+                width: Int,
+            ): Int = 0
+        }
+    }
+    Layout(
         modifier = Modifier
             .width(rightGutterW)
             .fillMaxHeight()
             .systemGestureExclusion(),
-    ) {
-        val hitHalfPx = with(density) { 24.dp.toPx() }
-        val inwardExtendPx = with(density) { (48.dp - rightGutterW).coerceAtLeast(0.dp).toPx() }
-        for (cue in lineCues) {
-            val topOffsetPx = (cue.centerYPx - hitHalfPx).roundToInt().coerceAtLeast(0)
+        measurePolicy = zeroIntrinsicHeightPolicy,
+        content = {
+            val hitHalfPx = with(density) { 24.dp.toPx() }
+            val inwardExtendPx = with(density) { (48.dp - rightGutterW).coerceAtLeast(0.dp).toPx() }
+            for (cue in lineCues) {
+                val topOffsetPx = (cue.centerYPx - hitHalfPx).roundToInt()
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -1991,7 +2035,8 @@ private fun RightGutterSiglaColumn(
                 }
             }
         }
-    }
+        },
+    )
 }
 
 @Composable

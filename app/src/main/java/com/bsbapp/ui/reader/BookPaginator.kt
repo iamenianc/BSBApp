@@ -733,6 +733,7 @@ object BookPaginator {
             charSliceStart = sliceStart,
             chapterNumeralStyle = settings.chapterNumeralStyle,
             allowDropNumerals = metrics.allowDropNumerals,
+            blockStyle = block.style,
         )
         val showDropNumeral = markerMode == ChapterMarkerMode.DROP_NUMERAL
 
