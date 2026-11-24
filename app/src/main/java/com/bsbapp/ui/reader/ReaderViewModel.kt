@@ -263,8 +263,15 @@ class ReaderViewModel(
 
     fun returnToPreviousLocation() {
         val stack = _uiState.value.backStack
-        val target = stack.lastOrNull() ?: return
-        _uiState.update { it.copy(backStack = stack.dropLast(1)) }
+        if (stack.isNotEmpty()) {
+            returnToBackStackIndex(stack.lastIndex)
+        }
+    }
+
+    fun returnToBackStackIndex(index: Int) {
+        val stack = _uiState.value.backStack
+        val target = stack.getOrNull(index) ?: return
+        _uiState.update { it.copy(backStack = stack.take(index)) }
         viewModelScope.launch {
             openPassageInternal(
                 bookId = target.bookId,
@@ -371,7 +378,11 @@ class ReaderViewModel(
             val restoredIdx = if (restoreBlockId > 0) {
                 content.blocks.indexOfFirst { it.id == restoreBlockId }.takeIf { it >= 0 }
             } else null
-            targetIdx = restoredIdx ?: content.firstBlockIndexFor(clampedChapter, clampedVerse)
+            targetIdx = restoredIdx ?: content.firstBlockIndexFor(
+                chapter = clampedChapter,
+                verse = clampedVerse,
+                includeHeadings = current.settings.showSectionHeadings,
+            )
             targetBlock = content.blocks.getOrNull(targetIdx)
 
             // When jumping to a verse mid-way inside a long multi-verse prose block, compute its proportional offset!
@@ -719,9 +730,11 @@ class ReaderViewModel(
         val content = contentForBook(block.bookId) ?: return
         val state = _uiState.value
 
-        // Item 8: Dismiss any open sheet first before touching the scripture canvas
+        // Item 8: Dismiss any open sheet first before touching the scripture canvas (protect unsaved note edits!)
         if (state.noteEditor != null) {
-            _uiState.update { it.copy(noteEditor = null) }
+            if (!state.noteEditor.hasUnsavedChanges) {
+                _uiState.update { it.copy(noteEditor = null) }
+            }
             return
         }
         if (state.referenceSheet != null) {
@@ -947,6 +960,7 @@ class ReaderViewModel(
                         omittedVerseNotice = null,
                     ),
                     displaySheetVisible = false,
+                    activeSelection = null,
                     versePeek = null,
                 )
             }
@@ -985,6 +999,7 @@ class ReaderViewModel(
                         omittedVerseNotice = notice,
                     ),
                     displaySheetVisible = false,
+                    activeSelection = null,
                     versePeek = null,
                 )
             }
@@ -1257,14 +1272,19 @@ class ReaderViewModel(
         if (targetBlock.bookId != content.book.id || targetBlock.chapterNumber != sel.chapterNumber) return
         val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
 
-        if (!sel.isMultiVerseOrWholeVerse && targetVerse == sel.endVerse) {
-            val newStart = targetWord.coerceAtMost(sel.endWordIdx)
+        if (targetVerse == sel.endVerse) {
+            val endLimit = if (sel.isMultiVerseOrWholeVerse) {
+                AnnotationAnchorResolver.tokenize(content.verseText(sel.chapterNumber, targetVerse)).lastIndex.coerceAtLeast(0)
+            } else {
+                sel.endWordIdx
+            }
+            val newStart = targetWord.coerceAtMost(endLimit)
             updateWholeVerseWordBounds(
                 content = content,
                 chapterNumber = sel.chapterNumber,
                 verseNumber = targetVerse,
                 newStartWord = newStart,
-                newEndWord = sel.endWordIdx,
+                newEndWord = endLimit,
                 fallbackBlockId = targetBlock.id,
             )
         } else {
@@ -1282,13 +1302,14 @@ class ReaderViewModel(
         if (targetBlock.bookId != content.book.id || targetBlock.chapterNumber != sel.chapterNumber) return
         val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
 
-        if (!sel.isMultiVerseOrWholeVerse && targetVerse == sel.startVerse) {
-            val newEnd = targetWord.coerceAtLeast(sel.startWordIdx)
+        if (targetVerse == sel.startVerse) {
+            val startLimit = if (sel.isMultiVerseOrWholeVerse) 0 else sel.startWordIdx
+            val newEnd = targetWord.coerceAtLeast(startLimit)
             updateWholeVerseWordBounds(
                 content = content,
                 chapterNumber = sel.chapterNumber,
                 verseNumber = targetVerse,
-                newStartWord = sel.startWordIdx,
+                newStartWord = startLimit,
                 newEndWord = newEnd,
                 fallbackBlockId = targetBlock.id,
             )
@@ -1336,7 +1357,7 @@ class ReaderViewModel(
     fun nudgeSelectionVerseRange(deltaEnd: Int) {
         val sel = _uiState.value.activeSelection ?: return
         val content = contentForBook(sel.bookId) ?: return
-        val maxV = content.chapters.firstOrNull { it.chapterNumber == sel.chapterNumber }?.verseCount ?: sel.endVerse
+        val maxV = content.maxVerseForChapter(sel.chapterNumber)
         val newEnd = (sel.endVerse + deltaEnd).coerceIn(sel.startVerse, maxV.coerceAtLeast(sel.startVerse))
         selectVerseRange(content, sel.chapterNumber, sel.startVerse, newEnd)
     }
@@ -1806,6 +1827,23 @@ class ReaderViewModel(
     fun updateBrightnessOverride(value: Float) = viewModelScope.launch { prefsRepo.updateBrightnessOverride(value) }
     fun updateChapterNumeralStyle(style: ChapterNumeralStyle) = viewModelScope.launch { prefsRepo.updateChapterNumeralStyle(style) }
     fun updatePageTapMode(mode: PageTapMode) = viewModelScope.launch { prefsRepo.updatePageTapMode(mode) }
+
+    fun reloadFromRestoredBackup() {
+        viewModelScope.launch {
+            val restored = prefsRepo.currentSettings()
+            openPassageInternal(
+                bookId = restored.lastRead.bookId,
+                chapterNumber = restored.lastRead.chapterNumber,
+                verseNumber = restored.lastRead.verseNumber,
+                pushReturnPoint = false,
+                recordInHistory = false,
+                highlightArrival = false,
+                restoreBlockId = restored.lastRead.blockId,
+                restoreScrollFraction = restored.lastRead.blockScrollFraction,
+                restoreCharOffset = restored.lastRead.charOffset,
+            )
+        }
+    }
 
     fun showMessage(msg: String) {
         _uiState.update { it.copy(transientMessage = msg) }

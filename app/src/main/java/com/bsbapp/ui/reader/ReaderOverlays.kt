@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +53,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -69,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -139,8 +143,9 @@ fun ResizableEditorialSheet(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    val peekHeightDp = (availableHeightDp.value * defaultPeekFraction).coerceIn(240f, 440f)
-    val fullHeightDp = (availableHeightDp.value * expandedFraction).coerceIn(peekHeightDp + 100f, availableHeightDp.value - 32f)
+    val maxAllowedDp = (availableHeightDp.value - 32f).coerceAtLeast(180f)
+    val peekHeightDp = (availableHeightDp.value * defaultPeekFraction).coerceIn(160f, minOf(440f, maxAllowedDp))
+    val fullHeightDp = (availableHeightDp.value * expandedFraction).coerceIn(peekHeightDp, maxAllowedDp)
     val dismissThresholdDp = peekHeightDp * 0.62f
 
     val sheetHeightDp = remember(availableHeightDp) { Animatable(peekHeightDp) }
@@ -170,11 +175,16 @@ fun ResizableEditorialSheet(
                 .pointerInput(peekHeightDp, fullHeightDp, instantCut, onDismiss) {
                     val velocityTracker = VelocityTracker()
                     val flingPxPerSec = 550.dp.toPx()
+                    var cumulativeDragY = 0f
                     detectVerticalDragGestures(
-                        onDragStart = { velocityTracker.resetTracking() },
+                        onDragStart = {
+                            velocityTracker.resetTracking()
+                            cumulativeDragY = 0f
+                        },
                         onVerticalDrag = { change, dragAmountPx ->
                             change.consume()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            cumulativeDragY += dragAmountPx
+                            velocityTracker.addPosition(change.uptimeMillis, Offset(0f, cumulativeDragY))
                             val deltaDp = -dragAmountPx / density.density
                             val next = (sheetHeightDp.value + deltaDp).coerceIn(110f, fullHeightDp)
                             scope.launch { sheetHeightDp.snapTo(next) }
@@ -558,22 +568,18 @@ fun ThemeSwatchChip(
 }
 
 /**
- * Unified Running Margin Header <-> Interactive Top Chrome Bar (Items #7 & #15):
- * - Dynamic minHeight = 48dp (zero vertical clipping at 150%-200% fontScale!).
- * - True 0.14.em tracking on running head; suppresses idle book title on opening title pages.
- * - Eliminates top/bottom book-name & static "BSB" duplication.
+ * Quiet editorial running margin header:
+ * - Dynamic minHeight = 48dp (zero vertical clipping at 150%-200% fontScale).
+ * - True 0.14.em tracking on running head; suppresses book title on opening title pages.
+ * - Never activates top-of-screen menu chrome; all navigation lives in the bottom dock.
  */
 @Composable
 fun UnifiedReaderHeader(
     bookName: String,
-    chapterNumber: Int,
-    chromeVisible: Boolean,
-    returnPoint: JumpReturnPoint?,
+    backStack: List<JumpReturnPoint>,
     fontChoice: FontChoice,
     horizontalPadding: Dp,
-    onOpenPicker: () -> Unit,
-    onReturnClick: () -> Unit,
-    onToggleChrome: () -> Unit,
+    onSelectBackStackIndex: (Int) -> Unit,
     rightLocatorText: String? = null,
     suppressBookTitleInIdle: Boolean = false,
     onMeasuredHeightDp: ((Dp) -> Unit)? = null,
@@ -581,25 +587,13 @@ fun UnifiedReaderHeader(
 ) {
     val palette = LocalBsbPalette.current
     val fontFamily = BsbFonts.forChoice(fontChoice, opticalSizeSp = 10f)
-    val instantCut = LocalInstantCutMotion.current
     val density = LocalDensity.current
     val fontScale = density.fontScale
-
-    val bgColor by animateColorAsState(
-        targetValue = if (chromeVisible) palette.surface else Color.Transparent,
-        animationSpec = if (instantCut) snap() else tween(180),
-        label = "headerBg",
-    )
-    val hairlineColor by animateColorAsState(
-        targetValue = if (chromeVisible) palette.hairline else Color.Transparent,
-        animationSpec = if (instantCut) snap() else tween(180),
-        label = "headerHairline",
-    )
+    var historyMenuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(bgColor)
             .onGloballyPositioned { coords ->
                 onMeasuredHeightDp?.invoke(with(density) { coords.size.height.toDp() })
             }
@@ -616,24 +610,11 @@ fun UnifiedReaderHeader(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .defaultMinSize(minHeight = 48.dp)
-                    .clickable(onClick = onOpenPicker)
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                val allowedLines = if (chromeVisible || fontScale >= 1.4f) 2 else 1
-                if (chromeVisible) {
-                    BasicText(
-                        text = "$bookName $chapterNumber ▾",
-                        maxLines = allowedLines,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.ink,
-                        ),
-                    )
-                } else if (!suppressBookTitleInIdle) {
+                val allowedLines = if (fontScale >= 1.4f) 2 else 1
+                if (!suppressBookTitleInIdle) {
                     BasicText(
                         text = bookName.uppercase(),
                         maxLines = allowedLines,
@@ -648,41 +629,57 @@ fun UnifiedReaderHeader(
                 }
             }
 
-            if (returnPoint != null) {
-                Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (chromeVisible) palette.paper else palette.surface)
-                        .border(1.dp, palette.hairline, RoundedCornerShape(18.dp))
-                        .clickable(onClick = onReturnClick)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = EditorialIcons.ReturnArrow,
-                        contentDescription = "Return to prior passage",
-                        tint = palette.accent,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    BasicText(
-                        text = returnPoint.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = 12.sp,
-                            color = if (chromeVisible) palette.ink else palette.accent,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                    )
+            if (backStack.isNotEmpty()) {
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable { historyMenuExpanded = true },
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Icon(
+                            imageVector = EditorialIcons.ReturnArrow,
+                            contentDescription = "Previously viewed references",
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = historyMenuExpanded,
+                        onDismissRequest = { historyMenuExpanded = false },
+                        containerColor = palette.surface,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
+                        border = BorderStroke(1.dp, palette.hairline),
+                    ) {
+                        backStack.asReversed().forEachIndexed { reversedIdx, entry ->
+                            val originalIdx = backStack.lastIndex - reversedIdx
+                            DropdownMenuItem(
+                                text = {
+                                    BasicText(
+                                        text = entry.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(
+                                            fontFamily = fontFamily,
+                                            fontSize = 13.5.sp,
+                                            color = palette.ink,
+                                            fontFeatureSettings = BsbFonts.liningNumeralFeatureSettings(fontChoice),
+                                        ),
+                                    )
+                                },
+                                onClick = {
+                                    historyMenuExpanded = false
+                                    onSelectBackStackIndex(originalIdx)
+                                },
+                            )
+                        }
+                    }
                 }
             } else if (!rightLocatorText.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clickable(onClick = onToggleChrome)
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
@@ -694,7 +691,7 @@ fun UnifiedReaderHeader(
                             fontFamily = fontFamily,
                             fontSize = 10.5.sp,
                             letterSpacing = 0.08.em,
-                            color = if (chromeVisible) palette.inkSecondary else palette.inkMuted,
+                            color = palette.inkMuted,
                             fontFeatureSettings = BsbFonts.liningNumeralFeatureSettings(fontChoice),
                         ),
                     )
@@ -703,7 +700,6 @@ fun UnifiedReaderHeader(
                 Spacer(Modifier.width(8.dp))
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(hairlineColor))
     }
 }
 
@@ -1198,9 +1194,11 @@ fun CompactSelectionBar(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = if (isCompactLandscape) 16.dp else 10.dp, vertical = 8.dp)
+            .heightIn(max = if (isCompactLandscape) 220.dp else 360.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(palette.surface)
             .border(1.dp, palette.inkMuted.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .verticalScroll(rememberScrollState())
     ) {
         // Row 1: Coordinate + clear 48dp scope chips + 48dp Close button
         Row(
@@ -2141,7 +2139,7 @@ fun AnchoredReferenceSheet(
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             ) {
                                 BasicText(
-                                    text = "v. ${fn.refLabel}",
+                                    text = if (':' in fn.refLabel) fn.refLabel else "v. ${fn.refLabel}",
                                     style = TextStyle(
                                         fontFamily = fontFamily,
                                         fontSize = 11.sp,
@@ -2302,10 +2300,20 @@ fun AnchoredReferenceSheet(
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
                                     BasicText(
-                                        text = if (isExpanded) "Show less" else "Show more (${preview.verses.size - 3} more verses)",
+                                        text = if (isExpanded) {
+                                            "Show less"
+                                        } else {
+                                            "Show more (${preview.verses.size - 3}${if (preview.isTruncated) "+" else ""} more verses)"
+                                        },
                                         style = TextStyle(fontFamily = fontFamily, fontSize = 12.5.sp, color = palette.accent, fontWeight = FontWeight.Medium),
                                     )
                                 }
+                            }
+                            if (isExpanded && preview.isTruncated) {
+                                BasicText(
+                                    text = "Showing first ${preview.verses.size} verses · tap Jump → for full passage",
+                                    style = TextStyle(fontFamily = fontFamily, fontSize = 11.5.sp, fontStyle = FontStyle.Italic, color = palette.inkMuted),
+                                )
                             }
                         }
                     }
@@ -2428,8 +2436,7 @@ fun MarginNoteEditorSheet(
 
     Column(
         modifier = modifier
-            .then(if (isFlexBottomDeck) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-            .statusBarsPadding()
+            .then(if (isFlexBottomDeck) Modifier.fillMaxSize() else Modifier.fillMaxWidth().statusBarsPadding())
             .imePadding()
             .navigationBarsPadding()
             .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))

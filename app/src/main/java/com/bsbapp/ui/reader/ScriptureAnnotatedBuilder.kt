@@ -258,6 +258,7 @@ object ScriptureAnnotatedBuilder {
                         when (hl.styleKey) {
                             "UNDERLINE" -> addStyle(
                                 SpanStyle(
+                                    color = pigment.pen,
                                     textDecoration = TextDecoration.Underline,
                                     background = pigment.wash.copy(alpha = 0.08f),
                                 ),

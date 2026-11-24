@@ -217,16 +217,26 @@ fun LibraryScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            val noteVerseRange = if (note.endVerse > note.startVerse) {
+                                                "${note.startVerse}–${note.endVerse}"
+                                            } else {
+                                                "${note.startVerse}"
+                                            }
                                             Row(
+                                                modifier = Modifier.weight(1f).padding(end = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 BasicText(
-                                                    text = "$bName ${note.chapterNumber}:${note.startVerse}",
+                                                    text = "$bName ${note.chapterNumber}:$noteVerseRange",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                     style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.accent),
                                                 )
                                                 BasicText(
                                                     text = formatRelativeTime(note.updatedAt),
+                                                    maxLines = 1,
                                                     style = TextStyle(fontFamily = fontFamily, fontSize = 11.5.sp, color = palette.inkMuted),
                                                 )
                                             }
@@ -290,8 +300,13 @@ fun LibraryScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
+                                                val hlVerseRange = if (hl.endVerse > hl.startVerse) {
+                                                    "${hl.startVerse}–${hl.endVerse}"
+                                                } else {
+                                                    "${hl.startVerse}"
+                                                }
                                                 BasicText(
-                                                    text = "$bName ${hl.chapterNumber}:${hl.startVerse}",
+                                                    text = "$bName ${hl.chapterNumber}:$hlVerseRange",
                                                     style = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.accent),
                                                 )
                                                 BasicText(

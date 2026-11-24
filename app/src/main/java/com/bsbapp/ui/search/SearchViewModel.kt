@@ -57,6 +57,14 @@ class SearchViewModel(
         scheduleSearch(immediate = true)
     }
 
+    fun syncCurrentBook(bookId: Int) {
+        val currentSel = _uiState.value.selectedBookId
+        if (currentSel != null && currentSel != bookId) {
+            _uiState.update { it.copy(selectedBookId = null) }
+            scheduleSearch(immediate = true)
+        }
+    }
+
     fun toggleCurrentBookFilter(bookId: Int) {
         if (bookId <= 0) return
         _uiState.update { state ->

@@ -23,6 +23,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -50,6 +53,8 @@ import com.bsbapp.ui.settings.SettingsScreen
 import com.bsbapp.ui.theme.BsbAppTheme
 import com.bsbapp.ui.theme.LocalBsbPalette
 import com.bsbapp.ui.theme.LocalInstantCutMotion
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.koin.androidx.compose.koinViewModel
 
@@ -122,8 +127,10 @@ class MainActivity : ComponentActivity() {
                 val palette = LocalBsbPalette.current
                 val instantCut = LocalInstantCutMotion.current
 
-                // Keep window decorView background & synchronous frame-0 launch cache synced with active paper palette
-                LaunchedEffect(palette.paper, palette.isDark) {
+                // Keep window decorView background & synchronous frame-0 launch cache synced with active paper palette.
+                // Guard on readerState.isReady so frame-0 default WarmCream never flashes over a cached dark launch background.
+                LaunchedEffect(readerState.isReady, palette.paper, palette.isDark) {
+                    if (!readerState.isReady) return@LaunchedEffect
                     val paperArgb = palette.paper.toArgb()
                     window.decorView.setBackgroundColor(paperArgb)
                     launchPrefs.edit().putInt(KEY_PAPER_ARGB, paperArgb).apply()
@@ -136,10 +143,35 @@ class MainActivity : ComponentActivity() {
                     enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
                 }
 
-                // Jetpack Navigation 3: developer-owned SnapshotStateList back stack
+                // Apply screen brightness override at Activity level so SettingsScreen slider updates live
+                LaunchedEffect(readerState.settings.brightnessOverride) {
+                    val lp = window.attributes
+                    lp.screenBrightness = if (readerState.settings.brightnessOverride < 0f) {
+                        android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    } else {
+                        readerState.settings.brightnessOverride.coerceIn(0.05f, 1.0f)
+                    }
+                    window.attributes = lp
+                }
+
+                // Jetpack Navigation 3: saveable SnapshotStateList back stack (survives uiMode/fontScale recreation)
                 // Launches straight to ReaderRoute (Rule 13: zero splash/dashboard)
-                val backStack = remember { mutableStateListOf<AppRoute>(ReaderRoute) }
+                val backStack = rememberSaveable(
+                    saver = listSaver(
+                        save = { list -> list.map { Json.encodeToString<AppRoute>(it) } },
+                        restore = { saved ->
+                            saved.mapNotNull { runCatching { Json.decodeFromString<AppRoute>(it) }.getOrNull() }
+                                .ifEmpty { listOf(ReaderRoute) }
+                                .toMutableStateList()
+                        },
+                    )
+                ) { mutableStateListOf<AppRoute>(ReaderRoute) }
                 val isOnReader = backStack.lastOrNull() is ReaderRoute
+
+                fun pushRoute(route: AppRoute) {
+                    if (backStack.lastOrNull()?.let { it::class == route::class } == true) return
+                    backStack.add(route)
+                }
 
                 val canTurnWithVolumeKeys = isOnReader &&
                     readerState.settings.volumeKeyPageTurn &&
@@ -213,7 +245,7 @@ class MainActivity : ComponentActivity() {
                                     hingePosture = hingePosture,
                                     volumeKeyEvents = volumeKeyEvents,
                                     onOpenPicker = {
-                                        backStack.add(
+                                        pushRoute(
                                             PickerRoute(
                                                 currentBookId = readerState.currentBook?.id ?: 1,
                                                 currentChapter = readerState.currentChapter,
@@ -221,15 +253,15 @@ class MainActivity : ComponentActivity() {
                                         )
                                     },
                                     onOpenSearch = {
-                                        backStack.add(
+                                        pushRoute(
                                             SearchRoute(
                                                 currentBookId = readerState.currentBook?.id ?: 1,
                                                 currentBookName = readerState.currentBook?.name ?: "",
                                             )
                                         )
                                     },
-                                    onOpenLibrary = { backStack.add(LibraryRoute(0)) },
-                                    onOpenSettings = { backStack.add(SettingsRoute) },
+                                    onOpenLibrary = { pushRoute(LibraryRoute(0)) },
+                                    onOpenSettings = { pushRoute(SettingsRoute) },
                                     viewModel = readerViewModel,
                                 )
                             }
@@ -276,7 +308,7 @@ class MainActivity : ComponentActivity() {
                                 SettingsScreen(
                                     settings = readerState.settings,
                                     readerViewModel = readerViewModel,
-                                    onOpenColophon = { backStack.add(ColophonRoute) },
+                                    onOpenColophon = { pushRoute(ColophonRoute) },
                                     onClose = { popRoute() },
                                 )
                             }

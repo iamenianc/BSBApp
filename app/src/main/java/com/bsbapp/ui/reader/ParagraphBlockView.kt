@@ -942,11 +942,15 @@ fun ScriptureParagraphBlock(
     val blockFootnotes = bookContent.footnotesByBlock[block.id].orEmpty()
     val blockCrossRefs = bookContent.crossRefsByBlock[block.id].orEmpty()
     val isLastSliceOfBlock = charSliceEnd >= block.text.length
-    val blockNotes = remember(notes, block.chapterNumber, block.startVerse, block.endVerse, isLastSliceOfBlock) {
+    val blockNotes = remember(notes, block.id, block.chapterNumber, block.startVerse, block.endVerse, isLastSliceOfBlock) {
         if (!isLastSliceOfBlock) return@remember emptyList()
         val sv = block.startVerse ?: return@remember emptyList()
         val ev = block.endVerse ?: sv
-        notes.filter { it.chapterNumber == block.chapterNumber && it.startVerse in sv..ev }
+        notes.filter { note ->
+            note.chapterNumber == block.chapterNumber &&
+                note.startVerse in sv..ev &&
+                (bookContent.lastContentBlockIdByVerse[block.chapterNumber to note.startVerse]?.let { it == block.id } ?: true)
+        }
     }
 
     val chapterMarkerMode = resolveChapterNumeralMode(
@@ -1300,9 +1304,9 @@ fun ScriptureParagraphBlock(
                     val baselineY = textGeometry?.topLayout?.let { tl ->
                         if (tl.lineCount > 0) tl.getLineBaseline(0) else null
                     }
-                    // Keep margin numeral crisp on a single line even at 180%-200% fontScale (never stacks digits!)
-                    val numFontSizeSp = (settings.fontSizeSp * 0.72f / density.fontScale.coerceAtLeast(1f))
-                        .coerceIn(11f, 17f) * density.fontScale.coerceIn(1f, 1.25f)
+                    // Keep margin numeral crisp on a single line even at 180%-200% fontScale (never stacks digits or double-scales!)
+                    val targetNumDp = (settings.fontSizeSp * 0.72f).coerceIn(11f, 17f) * density.fontScale.coerceIn(1f, 1.25f)
+                    val numFontSizeSp = targetNumDp / density.fontScale.coerceAtLeast(1f)
                     val numOffsetYPx = if (baselineY != null) {
                         (baselineY - with(density) { numFontSizeSp.sp.toPx() } * 0.82f).roundToInt().coerceAtLeast(0)
                     } else {
@@ -1819,15 +1823,25 @@ private fun SelectionHandleOverlays(
     onDragStartHandle: ((BlockEntity, Int) -> Unit)?,
     onDragEndHandle: ((BlockEntity, Int) -> Unit)?,
 ) {
-    if (geometry == null || selRange == null || selRange.isEmpty()) return
+    if (geometry == null) return
     val palette = LocalBsbPalette.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val handleHitHalfPx = with(density) { 24.dp.toPx() }
+    val lineHitLiftPx = with(density) { 18.dp.toPx() }
     var lastHapticRaw by remember(blockId) { mutableIntStateOf(-1) }
+    var draggingStart by remember(blockId) { mutableStateOf(false) }
+    var draggingEnd by remember(blockId) { mutableStateOf(false) }
 
-    if (showStartHandle && onDragStartHandle != null) {
-        geometry.charStartHandle(selRange.first)?.let { (hx, _, hBot) ->
+    val startVisible = showStartHandle && selRange != null && !selRange.isEmpty()
+    val endVisible = showEndHandle && selRange != null && !selRange.isEmpty()
+    if (!startVisible && !endVisible && !draggingStart && !draggingEnd) return
+
+    if ((startVisible || draggingStart) && onDragStartHandle != null) {
+        val anchorPos = if (startVisible) geometry.charStartHandle(selRange!!.first) else null
+        var lastAnchor by remember(blockId, "start_anchor") { mutableStateOf<Triple<Float, Float, Float>?>(null) }
+        if (anchorPos != null) lastAnchor = anchorPos
+        lastAnchor?.let { (hx, _, hBot) ->
             var handleCoords by remember(blockId, "start_handle") { mutableStateOf<LayoutCoordinates?>(null) }
             Box(
                 modifier = Modifier
@@ -1840,6 +1854,7 @@ private fun SelectionHandleOverlays(
                     .size(48.dp)
                     .onGloballyPositioned { handleCoords = it }
                     .drawBehind {
+                        if (!startVisible) return@drawBehind
                         // Tactile below-baseline archival teardrop pin (pointing up-right to start)
                         val cx = size.width * 0.5f
                         val cy = 14.dp.toPx()
@@ -1854,12 +1869,17 @@ private fun SelectionHandleOverlays(
                         drawCircle(color = palette.accent, radius = r, center = Offset(cx, cy + 1.dp.toPx()))
                     }
                     .pointerInput(blockId, layoutRegistry, onDragStartHandle) {
-                        detectDragGestures { change, _ ->
+                        detectDragGestures(
+                            onDragStart = { draggingStart = true },
+                            onDragEnd = { draggingStart = false },
+                            onDragCancel = { draggingStart = false },
+                        ) { change, _ ->
                             change.consume()
                             val hc = handleCoords
                             if (hc != null && hc.isAttached && layoutRegistry != null) {
-                                val rootPos = hc.localToRoot(change.position)
-                                layoutRegistry.hitTest(rootPos)?.let { (hitBlk, hitRaw) ->
+                                val rawRoot = hc.localToRoot(change.position)
+                                val hitPos = Offset(rawRoot.x, rawRoot.y - lineHitLiftPx)
+                                layoutRegistry.hitTest(hitPos)?.let { (hitBlk, hitRaw) ->
                                     if (hitRaw != lastHapticRaw) {
                                         lastHapticRaw = hitRaw
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1872,8 +1892,11 @@ private fun SelectionHandleOverlays(
             )
         }
     }
-    if (showEndHandle && onDragEndHandle != null) {
-        geometry.charEndHandle(selRange.last)?.let { (hx, _, hBot) ->
+    if ((endVisible || draggingEnd) && onDragEndHandle != null) {
+        val anchorPos = if (endVisible) geometry.charEndHandle(selRange!!.last) else null
+        var lastAnchor by remember(blockId, "end_anchor") { mutableStateOf<Triple<Float, Float, Float>?>(null) }
+        if (anchorPos != null) lastAnchor = anchorPos
+        lastAnchor?.let { (hx, _, hBot) ->
             var handleCoords by remember(blockId, "end_handle") { mutableStateOf<LayoutCoordinates?>(null) }
             Box(
                 modifier = Modifier
@@ -1886,6 +1909,7 @@ private fun SelectionHandleOverlays(
                     .size(48.dp)
                     .onGloballyPositioned { handleCoords = it }
                     .drawBehind {
+                        if (!endVisible) return@drawBehind
                         // Tactile below-baseline archival teardrop pin (pointing up-left to end)
                         val cx = size.width * 0.5f
                         val cy = 14.dp.toPx()
@@ -1900,12 +1924,17 @@ private fun SelectionHandleOverlays(
                         drawCircle(color = palette.accent, radius = r, center = Offset(cx, cy + 1.dp.toPx()))
                     }
                     .pointerInput(blockId, layoutRegistry, onDragEndHandle) {
-                        detectDragGestures { change, _ ->
+                        detectDragGestures(
+                            onDragStart = { draggingEnd = true },
+                            onDragEnd = { draggingEnd = false },
+                            onDragCancel = { draggingEnd = false },
+                        ) { change, _ ->
                             change.consume()
                             val hc = handleCoords
                             if (hc != null && hc.isAttached && layoutRegistry != null) {
-                                val rootPos = hc.localToRoot(change.position)
-                                layoutRegistry.hitTest(rootPos)?.let { (hitBlk, hitRaw) ->
+                                val rawRoot = hc.localToRoot(change.position)
+                                val hitPos = Offset(rawRoot.x, rawRoot.y - lineHitLiftPx)
+                                layoutRegistry.hitTest(hitPos)?.let { (hitBlk, hitRaw) ->
                                     if (hitRaw != lastHapticRaw) {
                                         lastHapticRaw = hitRaw
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

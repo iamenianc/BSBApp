@@ -67,6 +67,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -99,7 +100,9 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -166,14 +169,19 @@ fun ReaderScreen(
     val view = LocalView.current
     val density = LocalDensity.current
 
-    // Stable, visibility-invariant system bar insets -> ZERO vertical canvas jump when toggling chrome!
+    // Stable, visibility-invariant system bar insets keyed by orientation so Portrait -> Landscape never retains stale insets
+    val orientation = LocalConfiguration.current.orientation
     val rawStatusTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
     val rawCutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val rawNavBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
-    var cachedTopInset by remember { mutableStateOf(maxOf(rawStatusTop, rawCutoutTop)) }
-    var cachedBottomInset by remember { mutableStateOf(rawNavBottom) }
-    val stableTopInsetDp = maxOf(cachedTopInset, rawStatusTop, rawCutoutTop).also { if (it > cachedTopInset) cachedTopInset = it }
-    val stableBottomInsetDp = maxOf(cachedBottomInset, rawNavBottom).also { if (it > cachedBottomInset) cachedBottomInset = it }
+    var cachedTopInset by remember(orientation) { mutableStateOf(maxOf(rawStatusTop, rawCutoutTop)) }
+    var cachedBottomInset by remember(orientation) { mutableStateOf(rawNavBottom) }
+    val stableTopInsetDp = maxOf(cachedTopInset, rawStatusTop, rawCutoutTop)
+    val stableBottomInsetDp = maxOf(cachedBottomInset, rawNavBottom)
+    SideEffect {
+        if (stableTopInsetDp > cachedTopInset) cachedTopInset = stableTopInsetDp
+        if (stableBottomInsetDp > cachedBottomInset) cachedBottomInset = stableBottomInsetDp
+    }
 
     val localVolumeEvents = remember { MutableSharedFlow<Int>(extraBufferCapacity = 4) }
     val mergedVolumeEvents = remember(volumeKeyEvents, localVolumeEvents) {
@@ -200,17 +208,6 @@ fun ReaderScreen(
     }
     DisposableEffect(Unit) {
         onDispose { view.keepScreenOn = false }
-    }
-
-    LaunchedEffect(uiState.settings.brightnessOverride) {
-        val act = context as? Activity ?: return@LaunchedEffect
-        val lp = act.window.attributes
-        lp.screenBrightness = if (uiState.settings.brightnessOverride < 0f) {
-            android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        } else {
-            uiState.settings.brightnessOverride.coerceIn(0.05f, 1.0f)
-        }
-        act.window.attributes = lp
     }
 
     var lastRefSheet by remember { mutableStateOf<ReferenceSheetState?>(null) }
@@ -330,13 +327,13 @@ fun ReaderScreen(
         val isCompactLandscape = !isFlexTabletop && availableWidthDp >= 600.dp && availableHeightDp < 500.dp
         val isNarrowScreen = availableWidthDp < 380.dp
 
-        val activeCanvasHeightDp = if (isFlexTabletop) topHalfHeightDp else availableHeightDp
-        val metrics = rememberReaderTypographyMetrics(uiState.settings, availableWidthDp, activeCanvasHeightDp)
-
         val hasActiveSideSheet = isLandscapeSideSheet &&
             (uiState.referenceSheet != null || uiState.displaySheetVisible)
-        val sideSheetWidth = if (hasActiveSideSheet) 340.dp else 0.dp
-        val canvasWidthDp = (availableWidthDp - sideSheetWidth).coerceAtLeast(280.dp)
+        val sideSheetWidth = if (hasActiveSideSheet) minOf(340.dp, availableWidthDp * 0.45f) else 0.dp
+        val canvasWidthDp = (availableWidthDp - sideSheetWidth).coerceAtLeast(240.dp)
+
+        val activeCanvasHeightDp = if (isFlexTabletop) topHalfHeightDp else availableHeightDp
+        val metrics = rememberReaderTypographyMetrics(uiState.settings, canvasWidthDp, activeCanvasHeightDp)
 
         val dockEnter = if (instantCut) EnterTransition.None else fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 }
         val dockExit = if (instantCut) ExitTransition.None else fadeOut(tween(140)) + slideOutVertically(tween(150)) { it / 2 }
@@ -365,7 +362,7 @@ fun ReaderScreen(
                             uiState = uiState,
                             bookContent = bookContent,
                             metrics = metrics,
-                            viewportWidthDp = availableWidthDp,
+                            viewportWidthDp = canvasW,
                             stableTopInsetDp = topInset,
                             stableBottomInsetDp = bottomInset,
                             isFlexTabletop = isFlexTabletop,
@@ -623,64 +620,64 @@ fun ReaderScreen(
                 )
             }
 
-            // Coordinated non-colliding bottom status slot (Undo + Toast + non-scrolling VersePeekPill)
-            if (uiState.activeSelection == null && !anyBottomSheetOpen) {
-                val chapterCount = uiState.currentBook?.chapterCount ?: 1
-                val dockClearance = if (uiState.chromeVisible) {
-                    if (chapterCount > 1) 126.dp else 76.dp
-                } else {
-                    18.dp
-                }
-                CoordinatedBottomStatusSlot(
-                    transientMessage = uiState.transientMessage,
-                    versePeek = uiState.versePeek,
-                    fontChoice = uiState.settings.fontChoice,
-                    isNarrowScreen = isNarrowScreen,
-                    onOpenPicker = {
-                        viewModel.dismissVersePeek()
-                        onOpenPicker()
-                    },
-                    onOpenReferences = { cue ->
-                        viewModel.openReferencesForVerse(
-                            chapterNumber = cue.chapterNumber,
-                            verseNumber = cue.verseNumber,
-                            bookId = cue.bookId,
-                        )
-                    },
-                    onAddNote = { viewModel.openNoteEditorForCurrentVerse(forceNew = false) },
-                    onSummonChrome = { viewModel.showChrome() },
-                    pendingUndo = uiState.pendingUndo,
-                    onUndoDelete = { viewModel.undoLastDelete() },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = stableBottomInsetDp + dockClearance),
-                )
-            }
-
-            AnimatedVisibility(
-                visible = uiState.chromeVisible &&
-                    uiState.activeSelection == null &&
-                    !anyBottomSheetOpen,
-                enter = dockEnter,
-                exit = dockExit,
-                modifier = Modifier.align(Alignment.BottomCenter),
+            // Coordinated bottom status slot stacked cleanly above ReaderBottomDock so scrubbing & 200% fontScale never collide
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                ReaderBottomDock(
-                    bookName = uiState.currentBook?.shortName ?: "BSB",
-                    chapterNumber = uiState.currentChapter,
-                    chapterCount = uiState.currentBook?.chapterCount ?: 1,
-                    fontChoice = uiState.settings.fontChoice,
-                    onOpenPicker = onOpenPicker,
-                    onOpenLibrary = onOpenLibrary,
-                    onOpenSearch = onOpenSearch,
-                    onOpenDisplay = { viewModel.openDisplaySheet() },
-                    onStepChapter = { delta -> viewModel.navigateAdjacentChapter(delta) },
-                    onScrubToChapter = { ch ->
-                        uiState.currentBook?.let { b ->
-                            viewModel.jumpToPassage(b.id, ch, 1, pushBackStack = false)
-                        }
-                    },
-                )
+                if (uiState.activeSelection == null && !anyBottomSheetOpen) {
+                    CoordinatedBottomStatusSlot(
+                        transientMessage = uiState.transientMessage,
+                        versePeek = uiState.versePeek,
+                        fontChoice = uiState.settings.fontChoice,
+                        isNarrowScreen = isNarrowScreen,
+                        onOpenPicker = {
+                            viewModel.dismissVersePeek()
+                            onOpenPicker()
+                        },
+                        onOpenReferences = { cue ->
+                            viewModel.openReferencesForVerse(
+                                chapterNumber = cue.chapterNumber,
+                                verseNumber = cue.verseNumber,
+                                bookId = cue.bookId,
+                            )
+                        },
+                        onAddNote = { viewModel.openNoteEditorForCurrentVerse(forceNew = false) },
+                        onSummonChrome = { viewModel.showChrome() },
+                        pendingUndo = uiState.pendingUndo,
+                        onUndoDelete = { viewModel.undoLastDelete() },
+                        modifier = Modifier.padding(
+                            bottom = if (uiState.chromeVisible) 10.dp else stableBottomInsetDp + 18.dp
+                        ),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = uiState.chromeVisible &&
+                        uiState.activeSelection == null &&
+                        !anyBottomSheetOpen,
+                    enter = dockEnter,
+                    exit = dockExit,
+                ) {
+                    ReaderBottomDock(
+                        bookName = uiState.currentBook?.shortName ?: "BSB",
+                        chapterNumber = uiState.currentChapter,
+                        chapterCount = uiState.currentBook?.chapterCount ?: 1,
+                        fontChoice = uiState.settings.fontChoice,
+                        onOpenPicker = onOpenPicker,
+                        onOpenLibrary = onOpenLibrary,
+                        onOpenSearch = onOpenSearch,
+                        onOpenDisplay = { viewModel.openDisplaySheet() },
+                        onStepChapter = { delta -> viewModel.navigateAdjacentChapter(delta) },
+                        onScrubToChapter = { ch ->
+                            uiState.currentBook?.let { b ->
+                                viewModel.jumpToPassage(b.id, ch, 1, pushBackStack = false)
+                            }
+                        },
+                    )
+                }
             }
 
             uiState.activeSelection?.let { sel ->
@@ -868,6 +865,7 @@ private class BoundaryDampedFlingBehavior(
     private val listState: androidx.compose.foundation.lazy.LazyListState,
     private val isBoundaryItem: (lazyItemIndex: Int) -> Boolean,
     private val boundarySlopPx: Float,
+    private val bottomStopMarginPx: Float,
 ) : FlingBehavior {
 
     private val decaySpec = exponentialDecay<Float>(
@@ -900,12 +898,16 @@ private class BoundaryDampedFlingBehavior(
 
             // Check if a chapter or book boundary is ahead in the fling direction
             // and would be overshot by the remaining momentum.
-            val visItems = listState.layoutInfo.visibleItemsInfo
+            val layoutInfo = listState.layoutInfo
+            val visItems = layoutInfo.visibleItemsInfo
             val upcomingOffset = if (direction > 0f) {
+                // Stop when the end of the chapter (just before the boundary item) appears at the bottom.
+                val stopY = (layoutInfo.viewportEndOffset - bottomStopMarginPx)
+                    .coerceAtLeast(boundarySlopPx)
                 visItems
-                    .filter { isBoundaryItem(it.index) && it.offset > boundarySlopPx }
+                    .filter { isBoundaryItem(it.index) && it.offset > stopY + 4f }
                     .minByOrNull { it.offset }
-                    ?.offset?.toFloat()
+                    ?.let { (it.offset - stopY).coerceAtLeast(0f) }
             } else {
                 visItems
                     .filter { isBoundaryItem(it.index) && it.offset < -boundarySlopPx }
@@ -1043,12 +1045,14 @@ private fun ScrollReaderCanvas(
     }
     val density = LocalDensity.current
     val boundarySlopPx = with(density) { 24.dp.toPx() }
+    val bottomStopMarginPx = with(density) { 88.dp.toPx() }
     val latestBoundaryLazyIndices by rememberUpdatedState(boundaryLazyIndices)
-    val boundaryFlingBehavior = remember(listState, boundarySlopPx) {
+    val boundaryFlingBehavior = remember(listState, boundarySlopPx, bottomStopMarginPx) {
         BoundaryDampedFlingBehavior(
             listState = listState,
             isBoundaryItem = { lazyIdx -> lazyIdx in latestBoundaryLazyIndices },
             boundarySlopPx = boundarySlopPx,
+            bottomStopMarginPx = bottomStopMarginPx,
         )
     }
 
@@ -1095,7 +1099,14 @@ private fun ScrollReaderCanvas(
     ) {
         if (streamItems.isEmpty()) return@LaunchedEffect
         val targetBookId = uiState.currentBook?.id ?: bookContent.book.id
-        val fraction = uiState.currentBlockScrollFraction.coerceIn(0f, 0.95f)
+        val derivedCharFraction = if (uiState.currentBlockScrollFraction <= 0.005f && uiState.currentCharOffset > 0 && uiState.currentBlockId > 0) {
+            val blk = streamItems.firstOrNull { it is ScrollStreamItem.BlockItem && it.block.id == uiState.currentBlockId }
+                ?.let { (it as ScrollStreamItem.BlockItem).block }
+            if (blk != null && blk.text.isNotEmpty()) {
+                (uiState.currentCharOffset.toFloat() / blk.text.length.toFloat()).coerceIn(0f, 0.95f)
+            } else 0f
+        } else 0f
+        val fraction = maxOf(uiState.currentBlockScrollFraction, derivedCharFraction).coerceIn(0f, 0.95f)
         val isBookTop = uiState.currentChapter <= 1 && uiState.currentVerse <= 1 && fraction < 0.01f
 
         val streamIdx = if (isBookTop) {
@@ -1316,14 +1327,10 @@ private fun ScrollReaderCanvas(
     ) {
         UnifiedReaderHeader(
             bookName = bookContent.book.name,
-            chapterNumber = uiState.currentChapter,
-            chromeVisible = uiState.chromeVisible && uiState.activeSelection == null && !uiState.displaySheetVisible,
-            returnPoint = uiState.returnPoint,
+            backStack = uiState.backStack,
             fontChoice = uiState.settings.fontChoice,
             horizontalPadding = horizontalMargin + (if (narrowPortrait) 16.dp else 22.dp),
-            onOpenPicker = onOpenPicker,
-            onReturnClick = { viewModel.returnToPreviousLocation() },
-            onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
+            onSelectBackStackIndex = { viewModel.returnToBackStackIndex(it) },
             rightLocatorText = visibleVerseSpanLabel,
             suppressBookTitleInIdle = isAtBookHeaderTop,
             modifier = Modifier.widthIn(max = metrics.maxMeasureDp),
@@ -1368,6 +1375,9 @@ private fun ScrollReaderCanvas(
                         }
                         is ScrollStreamItem.BlockItem -> {
                             val itemBookId = item.bookContent.book.id
+                            val itemSel = uiState.activeSelection?.takeIf { it.bookId == itemBookId }
+                            val isHandleBlock = itemSel != null &&
+                                (itemSel.startBlockId == item.block.id || itemSel.endBlockId == item.block.id)
                             ScriptureParagraphBlock(
                                 block = item.block,
                                 previousBlock = item.previousBlock,
@@ -1378,7 +1388,7 @@ private fun ScrollReaderCanvas(
                                 highlights = uiState.highlightsByBook[itemBookId].orEmpty(),
                                 notes = uiState.notesByBook[itemBookId].orEmpty(),
                                 expandedNoteIds = uiState.expandedNoteIds,
-                                activeSelection = uiState.activeSelection?.takeIf { it.bookId == itemBookId },
+                                activeSelection = itemSel,
                                 arrivalHighlightVerse = uiState.arrivalHighlightVerse?.takeIf { itemBookId == bookContent.book.id },
                                 narrowPortraitGutters = narrowPortrait,
                                 isFirstContentBlockOfChapter = item.isFirstContentBlockOfChapter,
@@ -1415,6 +1425,7 @@ private fun ScrollReaderCanvas(
                                     onTouchActivity()
                                     viewModel.updateSelectionEndHandle(targetBlk, targetRaw)
                                 },
+                                modifier = Modifier.zIndex(if (isHandleBlock) 1f else 0f),
                             )
                         }
                         is ScrollStreamItem.BookEndOrnament -> {
@@ -1521,12 +1532,18 @@ private fun PaginatedReaderCanvas(
     val folioHeightDp = 24.dp
     val footMarginDp = metrics.footMarginDp
 
+    val cutoutPadding = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal).asPaddingValues()
+    val cutoutHorizontalDp = cutoutPadding.calculateLeftPadding(layoutDirection) +
+        cutoutPadding.calculateRightPadding(layoutDirection)
+    val usableViewportWidthDp = (availableWidthDp - cutoutHorizontalDp).coerceAtLeast(240.dp)
+    val leftGutterScale = density.fontScale.coerceIn(1f, 1.45f)
+
     val columnWidthDp = if (isTwoPageSpread) {
-        ((availableWidthDp.value - spineW.value - (spreadOuterMargin.value + spreadInnerMargin.value) * 2f) / 2f)
+        ((usableViewportWidthDp.value - spineW.value - (spreadOuterMargin.value + spreadInnerMargin.value) * 2f) / 2f)
             .coerceAtMost(metrics.maxMeasureDp.value)
             .coerceAtLeast(140f)
     } else {
-        minOf(availableWidthDp.value - horizontalMargin.value * 2f, metrics.maxMeasureDp.value)
+        minOf(usableViewportWidthDp.value - horizontalMargin.value * 2f, metrics.maxMeasureDp.value)
             .coerceAtLeast(160f)
     }
 
@@ -1575,13 +1592,15 @@ private fun PaginatedReaderCanvas(
         bookContent.book.id,
         uiState.scrollRequestNonce,
         calibrated,
+        uiState.settings.justifyText,
         uiState.settings.showSectionHeadings,
         uiState.settings.showVerseNumbers,
         uiState.settings.chapterNumeralStyle,
-        uiState.bookNotes.size,
+        uiState.bookNotes,
         uiState.expandedNoteIds,
         columnWidthDp.roundToInt(),
         pageHeightDp.roundToInt(),
+        leftGutterScale,
     )
     var lastPaginationKey by remember { mutableStateOf<List<Any?>?>(null) }
     var paginated by remember {
@@ -1599,6 +1618,7 @@ private fun PaginatedReaderCanvas(
                 anchorBlockId = anchorBlockId,
                 anchorCharOffset = anchorCharOffset,
                 measurer = pageMeasurer,
+                leftGutterScale = leftGutterScale,
             )
         )
     }
@@ -1644,6 +1664,7 @@ private fun PaginatedReaderCanvas(
             anchorBlockId = latestAnchorBlockId,
             anchorCharOffset = latestAnchorCharOffset,
             measurer = FallbackPageMeasurer(calibrated),
+            leftGutterScale = leftGutterScale,
         )
         paginated = fastFull
         val fastIdx = BookPaginator.findAnchoredPageIndex(fastFull.pages, latestAnchorBlockId, latestAnchorCharOffset)
@@ -1663,6 +1684,7 @@ private fun PaginatedReaderCanvas(
                 anchorBlockId = latestAnchorBlockId,
                 anchorCharOffset = latestAnchorCharOffset,
                 measurer = pageMeasurer,
+                leftGutterScale = leftGutterScale,
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -2018,18 +2040,14 @@ private fun PaginatedReaderCanvas(
                 ) {
                     UnifiedReaderHeader(
                         bookName = bookContent.book.name,
-                        chapterNumber = spreadLeft?.startChapter ?: uiState.currentChapter,
-                        chromeVisible = chromeActive,
-                        returnPoint = null,
+                        backStack = emptyList(),
                         fontChoice = uiState.settings.fontChoice,
                         horizontalPadding = 26.dp,
-                        onOpenPicker = onOpenPicker,
-                        onReturnClick = {},
-                        onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
+                        onSelectBackStackIndex = {},
                         rightLocatorText = null,
                         suppressBookTitleInIdle = spreadLeft?.showBookHeader == true,
                         onMeasuredHeightDp = { h ->
-                            if (basePageIdx == currentPageIdx && !chromeActive && h > 36.dp) measuredHeaderHeightDp = h
+                            if (basePageIdx == currentPageIdx && h > 36.dp) measuredHeaderHeightDp = h
                         },
                     )
                     if (spreadLeft != null) {
@@ -2102,14 +2120,10 @@ private fun PaginatedReaderCanvas(
                 ) {
                     UnifiedReaderHeader(
                         bookName = bookContent.book.name,
-                        chapterNumber = spreadRight?.startChapter ?: spreadLeft?.endChapter ?: uiState.currentChapter,
-                        chromeVisible = chromeActive,
-                        returnPoint = uiState.returnPoint,
+                        backStack = uiState.backStack,
                         fontChoice = uiState.settings.fontChoice,
                         horizontalPadding = 26.dp,
-                        onOpenPicker = onOpenPicker,
-                        onReturnClick = { viewModel.returnToPreviousLocation() },
-                        onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
+                        onSelectBackStackIndex = { viewModel.returnToBackStackIndex(it) },
                         rightLocatorText = spreadRight?.formatVerseRange(),
                         suppressBookTitleInIdle = true, // Verso shows book title; Recto shows verse span!
                     )
@@ -2169,18 +2183,14 @@ private fun PaginatedReaderCanvas(
                 // Stationary UnifiedReaderHeader (does NOT slide during horizontal page swipes!)
                 UnifiedReaderHeader(
                     bookName = bookContent.book.name,
-                    chapterNumber = leftPage?.startChapter ?: uiState.currentChapter,
-                    chromeVisible = chromeActive,
-                    returnPoint = uiState.returnPoint,
+                    backStack = uiState.backStack,
                     fontChoice = uiState.settings.fontChoice,
                     horizontalPadding = horizontalMargin + (if (narrowPortrait) 16.dp else 22.dp),
-                    onOpenPicker = onOpenPicker,
-                    onReturnClick = { viewModel.returnToPreviousLocation() },
-                    onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
+                    onSelectBackStackIndex = { viewModel.returnToBackStackIndex(it) },
                     rightLocatorText = null,
                     suppressBookTitleInIdle = leftPage?.showBookHeader == true,
                     onMeasuredHeightDp = { h ->
-                        if (!chromeActive && uiState.returnPoint == null && h > 36.dp) {
+                        if (uiState.backStack.isEmpty() && h > 36.dp) {
                             measuredHeaderHeightDp = h
                         }
                     },
@@ -2334,6 +2344,9 @@ private fun PageColumnContent(
                     viewModel.updateSelectionEndHandle(targetBlk, targetRaw)
                 },
                 hasHighlightAt = { blk, rawOff -> viewModel.hasHighlightAt(blk, rawOff) },
+                modifier = Modifier.zIndex(
+                    if (uiState.activeSelection?.let { it.startBlockId == slice.block.id || it.endBlockId == slice.block.id } == true) 1f else 0f
+                ),
             )
         }
     }

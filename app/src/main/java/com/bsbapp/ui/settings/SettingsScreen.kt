@@ -66,7 +66,9 @@ import com.bsbapp.ui.reader.ThemeSwatchChip
 import com.bsbapp.ui.theme.BsbFonts
 import com.bsbapp.ui.theme.EditorialIcons
 import com.bsbapp.ui.theme.LocalBsbPalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.util.Locale
 import kotlin.math.abs
@@ -99,8 +101,10 @@ fun SettingsScreen(
             scope.launch {
                 runCatching {
                     val json = userRepo.exportLosslessJson(prefsRepo)
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
+                    withContext(Dispatchers.IO) {
+                        val out = context.contentResolver.openOutputStream(uri)
+                            ?: error("Unable to open destination file")
+                        out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
                     }
                     backupStatus = "Exported lossless JSON archive (annotations + preferences)."
                 }.onFailure {
@@ -116,9 +120,13 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                        ?: error("Unable to read selected file")
+                    val raw = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    } ?: error("Unable to read selected file")
                     val result = userRepo.importLosslessJson(raw, prefsRepo)
+                    if (result.isSuccess) {
+                        readerViewModel.reloadFromRestoredBackup()
+                    }
                     backupStatus = result.getOrElse { "Restore failed: ${it.message}" }
                 }.onFailure {
                     backupStatus = "Restore failed: ${it.message}"
@@ -134,8 +142,10 @@ fun SettingsScreen(
             scope.launch {
                 runCatching {
                     val md = userRepo.exportMarkdown(bibleRepo)
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(md.toByteArray(Charsets.UTF_8))
+                    withContext(Dispatchers.IO) {
+                        val out = context.contentResolver.openOutputStream(uri)
+                            ?: error("Unable to open destination file")
+                        out.use { it.write(md.toByteArray(Charsets.UTF_8)) }
                     }
                     backupStatus = "Exported Markdown study archive."
                 }.onFailure {
@@ -669,7 +679,11 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Icon(EditorialIcons.Info, contentDescription = null, tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
                     Column {
                         BasicText(

@@ -12,6 +12,7 @@ import com.bsbapp.data.repository.ParsedReference
 import com.bsbapp.data.repository.ReferenceParser
 import com.bsbapp.data.repository.UserDataRepository
 import com.bsbapp.data.user.BookProgressEntity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,7 @@ data class PickerUiState(
     val selectedBook: BookEntity? = null,
     val selectedBookChapters: List<ChapterEntity> = emptyList(),
     val selectedChapterForVerses: ChapterEntity? = null,
+    val selectedChapterMaxVerse: Int = 1,
     val pickVerseMode: Boolean = false,
     val pericopes: List<BlockEntity> = emptyList(),
     val quickRefInput: String = "",
@@ -44,6 +46,8 @@ class PickerViewModel(
 
     private val _uiState = MutableStateFlow(PickerUiState())
     val uiState: StateFlow<PickerUiState> = _uiState.asStateFlow()
+
+    private var selectBookJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -89,8 +93,10 @@ class PickerViewModel(
         val compactQ = bookPortion.lowercase().replace(" ", "").replace(".", "")
         if (compactQ.isEmpty()) return bySection
 
+        val parsedBookId = ReferenceParser.parse(qTrim, bySection)?.book?.id
         return bySection.filter { b ->
-            b.name.lowercase().replace(" ", "").contains(compactQ) ||
+            b.id == parsedBookId ||
+                b.name.lowercase().replace(" ", "").contains(compactQ) ||
                 b.shortName.lowercase().replace(" ", "").contains(compactQ) ||
                 b.code.lowercase().startsWith(compactQ) ||
                 b.toc2.lowercase().replace(" ", "").contains(compactQ) ||
@@ -120,18 +126,21 @@ class PickerViewModel(
     }
 
     fun selectBook(book: BookEntity) {
+        selectBookJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedBook = book,
                 selectedBookChapters = emptyList(),
                 selectedChapterForVerses = null,
+                selectedChapterMaxVerse = 1,
                 showPericopesTab = false,
             )
         }
-        viewModelScope.launch {
+        selectBookJob = viewModelScope.launch {
             val content = bibleRepo.getBookContent(book.id)
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                if (state.selectedBook?.id != book.id) return@update state
+                state.copy(
                     selectedBookChapters = content.chapters,
                     pericopes = content.headings,
                 )
@@ -141,20 +150,19 @@ class PickerViewModel(
 
     fun selectChapterForVerseGrid(chapterNumber: Int) {
         val state = _uiState.value
-        val existing = state.selectedBookChapters.firstOrNull { it.chapterNumber == chapterNumber }
-        if (existing != null) {
-            _uiState.update { it.copy(selectedChapterForVerses = existing) }
-            return
-        }
         val book = state.selectedBook ?: return
-        viewModelScope.launch {
+        selectBookJob?.cancel()
+        selectBookJob = viewModelScope.launch {
             val content = bibleRepo.getBookContent(book.id)
             val ch = content.chapters.firstOrNull { it.chapterNumber == chapterNumber }
-            _uiState.update {
-                it.copy(
+            val maxV = content.maxVerseForChapter(chapterNumber)
+            _uiState.update { cur ->
+                if (cur.selectedBook?.id != book.id) return@update cur
+                cur.copy(
                     selectedBookChapters = content.chapters,
                     pericopes = content.headings,
                     selectedChapterForVerses = ch,
+                    selectedChapterMaxVerse = maxV,
                 )
             }
         }
@@ -165,11 +173,13 @@ class PickerViewModel(
     }
 
     fun clearSelectedBook() {
+        selectBookJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedBook = null,
                 selectedBookChapters = emptyList(),
                 selectedChapterForVerses = null,
+                selectedChapterMaxVerse = 1,
                 pericopes = emptyList(),
             )
         }

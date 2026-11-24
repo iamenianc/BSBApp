@@ -606,6 +606,7 @@ object BookPaginator {
 
     private fun estimateNotesHeightDp(
         block: BlockEntity,
+        content: BookContent,
         notesByChapter: Map<Int, List<NoteEntity>>,
         expandedNoteIds: Set<Long>,
         calibrated: CalibratedPageMetrics,
@@ -622,6 +623,8 @@ object BookPaginator {
 
         for (note in chapterNotes) {
             if (note.startVerse in sv..ev) {
+                val anchorBlockId = content.lastContentBlockIdByVerse[block.chapterNumber to note.startVerse]
+                if (anchorBlockId != null && anchorBlockId != block.id) continue
                 total += 40f
                 if (note.id in expandedNoteIds) {
                     val lines = computeWrappedLineEnds(note.body, 0, note.body.length, noteCpl).size
@@ -802,6 +805,7 @@ object BookPaginator {
         anchorBlockId: Int,
         anchorCharOffset: Int = 0,
         measurer: PageBlockMeasurer? = null,
+        leftGutterScale: Float = 1f,
     ): PaginatedBookResult {
         val visible = visibleBlocks(content, settings)
         if (visible.isEmpty()) return PaginatedBookResult(emptyList(), 0, true)
@@ -811,8 +815,20 @@ object BookPaginator {
         val firstByChapter = firstContentBlockIdsByChapter(visible)
         val psalmHeadingByChapter = psalmHeadingBlockIdsByChapter(content.book, visible)
         val notesByChapter = bookNotes.groupBy { it.chapterNumber }
-        val anchorIdx = visible.indexOfFirst { it.id == anchorBlockId }.takeIf { it >= 0 } ?: 0
-        val gutterDp = if (narrowPortrait) 40f else 50f
+        val anchorIdx = visible.indexOfFirst { it.id == anchorBlockId }.takeIf { it >= 0 }
+            ?: run {
+                // If anchorBlockId was filtered out (e.g. a hidden s1/s2 heading or r parallel ref),
+                // snap to the next visible block in the same chapter rather than jumping to book start.
+                val rawBlock = content.blocks.firstOrNull { it.id == anchorBlockId }
+                if (rawBlock != null) {
+                    visible.indexOfFirst { it.id >= rawBlock.id && it.chapterNumber >= rawBlock.chapterNumber }
+                        .takeIf { it >= 0 }
+                        ?: visible.indexOfFirst { it.chapterNumber == rawBlock.chapterNumber }.takeIf { it >= 0 }
+                        ?: 0
+                } else 0
+            }
+        val gutterDp = (if (narrowPortrait) 20f else 26f) * leftGutterScale.coerceIn(1f, 1.45f) +
+            (if (narrowPortrait) 20f else 24f)
         val pageBudget = (pageHeightDp - 4f).coerceAtLeast(160f)
         val gridDp = metrics.baselineStepDp.value
 
@@ -863,7 +879,7 @@ object BookPaginator {
             }
 
             val (topP, botP) = blockPaddingDp(b, prev, next, isPsalmBook, isFirstOfCh, showPsalmHeading, isCont, gridDp)
-            val notesH = estimateNotesHeightDp(b, notesByChapter, expandedNoteIds, calibrated, columnWidthDp, gutterDp)
+            val notesH = estimateNotesHeightDp(b, content, notesByChapter, expandedNoteIds, calibrated, columnWidthDp, gutterDp)
             val measured = measureSlice(
                 block = b,
                 sliceStart = startOff,
@@ -923,6 +939,7 @@ object BookPaginator {
         anchorBlockId: Int,
         anchorCharOffset: Int = 0,
         measurer: PageBlockMeasurer? = null,
+        leftGutterScale: Float = 1f,
     ): PaginatedBookResult = withContext(Dispatchers.Default) {
         val ctx = currentCoroutineContext()
         paginateFullBookSync(
@@ -938,6 +955,7 @@ object BookPaginator {
             anchorBlockId = anchorBlockId,
             anchorCharOffset = anchorCharOffset,
             measurer = measurer,
+            leftGutterScale = leftGutterScale,
             checkActive = { ctx.ensureActive() },
         )
     }
@@ -955,6 +973,7 @@ object BookPaginator {
         anchorBlockId: Int,
         anchorCharOffset: Int = 0,
         measurer: PageBlockMeasurer? = null,
+        leftGutterScale: Float = 1f,
         checkActive: () -> Unit = {},
     ): PaginatedBookResult {
         val visible = visibleBlocks(content, settings)
@@ -965,7 +984,8 @@ object BookPaginator {
         val firstByChapter = firstContentBlockIdsByChapter(visible)
         val psalmHeadingByChapter = psalmHeadingBlockIdsByChapter(content.book, visible)
         val notesByChapter = bookNotes.groupBy { it.chapterNumber }
-        val gutterDp = if (narrowPortrait) 40f else 50f
+        val gutterDp = (if (narrowPortrait) 20f else 26f) * leftGutterScale.coerceIn(1f, 1.45f) +
+            (if (narrowPortrait) 20f else 24f)
         val pageBudget = (pageHeightDp - 4f).coerceAtLeast(160f)
         val gridDp = metrics.baselineStepDp.value
 
@@ -1021,7 +1041,7 @@ object BookPaginator {
                 continue
             }
 
-            val notesH = estimateNotesHeightDp(b, notesByChapter, expandedNoteIds, calibrated, columnWidthDp, gutterDp)
+            val notesH = estimateNotesHeightDp(b, content, notesByChapter, expandedNoteIds, calibrated, columnWidthDp, gutterDp)
             val canSlice = b.style in SLICABLE_STYLES && b.text.length > 60
             var sliceOffset = 0
             var guard = 0

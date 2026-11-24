@@ -50,6 +50,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,9 +84,13 @@ fun SearchScreen(
     val palette = LocalBsbPalette.current
     val fontFamily = BsbFonts.forChoice(fontChoice)
     val instantCut = LocalInstantCutMotion.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     var genresExpanded by remember { mutableStateOf(false) }
 
+    LaunchedEffect(currentBookId) {
+        viewModel.syncCurrentBook(currentBookId)
+    }
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
@@ -129,6 +135,8 @@ fun SearchScreen(
                     if (state.query.isEmpty()) {
                         BasicText(
                             text = "Search scripture or jump (e.g. jn 3:16, \"in the beginning\")",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.inkMuted),
                         )
                     }
@@ -141,8 +149,11 @@ fun SearchScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
-                                state.parsedReference?.let { ref ->
+                                val ref = state.parsedReference
+                                if (ref != null && state.query.any { it.isDigit() }) {
                                     onJumpToResult(ref.book.id, ref.startChapter, ref.startVerse ?: 1)
+                                } else {
+                                    keyboardController?.hide()
                                 }
                             }
                         ),
@@ -205,7 +216,8 @@ fun SearchScreen(
                         onClick = { viewModel.toggleCaseSensitive() },
                     )
                     FilterChip(
-                        label = state.selectedGenre?.let { "Genre: $it ▾" } ?: if (genresExpanded) "Genre ▴" else "Genre ▾",
+                        label = state.selectedGenre?.let { "Genre: $it ${if (genresExpanded) "▴" else "▾"}" }
+                            ?: if (genresExpanded) "Genre ▴" else "Genre ▾",
                         active = state.selectedGenre != null || genresExpanded,
                         fontFamily = fontFamily,
                         onClick = { genresExpanded = !genresExpanded },
@@ -214,7 +226,7 @@ fun SearchScreen(
 
                 // Secondary expandable Genre row (keeps primary bar calm & uncluttered!)
                 AnimatedVisibility(
-                    visible = genresExpanded || state.selectedGenre != null,
+                    visible = genresExpanded,
                     enter = if (instantCut) EnterTransition.None else fadeIn(tween(150)) + expandVertically(tween(170)),
                     exit = if (instantCut) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(tween(140)),
                 ) {
@@ -323,7 +335,7 @@ fun SearchScreen(
                         ),
                     )
                 }
-            } else if (state.hasSearched && state.results.isEmpty() && state.parsedReference == null) {
+            } else if (state.hasSearched && state.results.isEmpty()) {
                 val hasActiveFilters = state.selectedBookId != null ||
                     state.scope != SearchScopeFilter.ALL ||
                     state.selectedGenre != null ||

@@ -10,9 +10,16 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -512,15 +519,14 @@ fun BsbAppTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val systemDark = isSystemInDarkTheme()
 
-    val systemHighContrast = remember(context) {
-        runCatching {
-            Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1
-        }.getOrDefault(false)
-    }
+    fun readSystemHighContrast(): Boolean = runCatching {
+        Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1
+    }.getOrDefault(false)
 
-    val systemReducedMotion = remember(context) {
+    fun readSystemReducedMotion(): Boolean {
         val animatorsDisabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             !ValueAnimator.areAnimatorsEnabled()
         } else {
@@ -529,21 +535,36 @@ fun BsbAppTheme(
         val scaleZero = runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         }.getOrDefault(false)
-        animatorsDisabled || scaleZero
+        return animatorsDisabled || scaleZero
+    }
+
+    var systemHighContrast by remember(context) { mutableStateOf(readSystemHighContrast()) }
+    var systemReducedMotion by remember(context) { mutableStateOf(readSystemReducedMotion()) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemHighContrast = readSystemHighContrast()
+                systemReducedMotion = readSystemReducedMotion()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val baseTheme = if (settings.followSystemTheme) {
+        if (systemDark) settings.preferredDarkTheme else settings.preferredLightTheme
+    } else {
+        settings.theme
     }
 
     val resolvedTheme = when {
-        systemHighContrast -> if (systemDark || settings.theme.isDark) {
+        systemHighContrast -> if (baseTheme.isDark) {
             ReadingTheme.HIGH_CONTRAST_DARK
         } else {
             ReadingTheme.HIGH_CONTRAST_LIGHT
         }
-        settings.followSystemTheme -> if (systemDark) {
-            settings.preferredDarkTheme
-        } else {
-            settings.preferredLightTheme
-        }
-        else -> settings.theme
+        else -> baseTheme
     }
 
     val palette = BsbPalettes.forTheme(resolvedTheme)

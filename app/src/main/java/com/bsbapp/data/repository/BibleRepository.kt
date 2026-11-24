@@ -37,7 +37,7 @@ data class BookContent(
     val crossRefsByVerse: Map<Pair<Int, Int>, List<CrossRefEntity>>,
     val headings: List<BlockEntity>,
 ) {
-    fun firstBlockIndexFor(chapter: Int, verse: Int): Int {
+    fun firstBlockIndexFor(chapter: Int, verse: Int, includeHeadings: Boolean = false): Int {
         for (i in blocks.indices) {
             val b = blocks[i]
             if (b.chapterNumber != chapter) continue
@@ -47,7 +47,11 @@ data class BookContent(
                     var startIdx = i
                     while (startIdx > 0) {
                         val prev = blocks[startIdx - 1]
-                        if (prev.chapterNumber == chapter && prev.style in setOf("qa", "ms", "mr", "d", "b", "s1", "s2", "r")) {
+                        val isAllowedLeadingStyle = prev.isParallelRef == 0 && (
+                            prev.style in setOf("qa", "ms", "mr", "d", "b") ||
+                                (includeHeadings && prev.style in setOf("s1", "s2"))
+                            )
+                        if (prev.chapterNumber == chapter && isAllowedLeadingStyle) {
                             startIdx--
                         } else {
                             break
@@ -107,6 +111,35 @@ data class BookContent(
         }
         result.sortBy { it.second.segmentIndex }
         return result
+    }
+
+    fun maxVerseForChapter(chapter: Int): Int {
+        var maxV = 0
+        for (b in blocks) {
+            if (b.chapterNumber != chapter) continue
+            val ev = b.endVerse ?: b.startVerse ?: continue
+            if (ev > maxV) maxV = ev
+        }
+        return maxV.takeIf { it > 0 }
+            ?: chapters.firstOrNull { it.chapterNumber == chapter }?.verseCount?.coerceAtLeast(1)
+            ?: 1
+    }
+
+    /**
+     * Maps (chapterNumber, verseNumber) -> last content block ID containing that verse,
+     * so inline margin notes attach once below the final poetic line instead of duplicating.
+     */
+    val lastContentBlockIdByVerse: Map<Pair<Int, Int>, Int> by lazy {
+        val map = HashMap<Pair<Int, Int>, Int>(blocks.size)
+        for (b in blocks) {
+            if (b.isHeading == 1 || b.isParallelRef == 1 || b.style == "b") continue
+            val sv = b.startVerse ?: continue
+            val ev = b.endVerse ?: sv
+            for (v in sv..ev) {
+                map[b.chapterNumber to v] = b.id
+            }
+        }
+        map
     }
 
     fun verseText(chapter: Int, verse: Int): String {
@@ -175,6 +208,7 @@ data class CrossRefPreview(
     val targetBookName: String?,
     val verses: List<VerseEntity>,
     val totalCount: Int,
+    val isTruncated: Boolean = false,
 )
 
 class BibleRepository(private val store: BibleSqliteStore) {
@@ -288,14 +322,17 @@ class BibleRepository(private val store: BibleSqliteStore) {
         withContext(Dispatchers.IO) {
             if (crossRefs.isEmpty()) return@withContext emptyList()
             val booksMap = getBooks(CanonOrder.PROTESTANT).associateBy { it.id }
-            val versesByRefId = store.getVersesForCrossRefsBatch(crossRefs, maxVerses)
+            val versesByRefId = store.getVersesForCrossRefsBatch(crossRefs, maxVerses + 1)
             crossRefs.map { xref ->
-                val verses = versesByRefId[xref.id].orEmpty()
+                val fetched = versesByRefId[xref.id].orEmpty()
+                val truncated = fetched.size > maxVerses
+                val verses = if (truncated) fetched.take(maxVerses) else fetched
                 CrossRefPreview(
                     crossRef = xref,
                     targetBookName = xref.targetBookId?.let { booksMap[it]?.name },
                     verses = verses,
                     totalCount = verses.size,
+                    isTruncated = truncated,
                 )
             }
         }

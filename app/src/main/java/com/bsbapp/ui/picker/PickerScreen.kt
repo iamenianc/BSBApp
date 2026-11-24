@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -37,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +97,13 @@ fun PickerScreen(
         viewModel.onQuickRefChanged("")
         viewModel.clearSelectedBook()
         onClose()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.onQuickRefChanged("")
+            viewModel.clearSelectedBook()
+        }
     }
 
     // Item 5: System Back steps cleanly through Verse Grid -> Chapter Grid -> Book List before closing Picker
@@ -223,6 +233,8 @@ fun PickerScreen(
                         if (state.quickRefInput.isEmpty()) {
                             BasicText(
                                 text = "Quick jump (e.g. 1co 13 4, ps 119 105, mt 17:21)…",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.inkMuted),
                             )
                         }
@@ -297,7 +309,7 @@ fun PickerScreen(
             when {
                 selected == null -> {
                     BookListSection(
-                        books = state.books,
+                        books = state.filteredBooks,
                         bookProgressById = state.bookProgressById,
                         canonOrder = state.canonOrder,
                         currentBookId = currentBookId,
@@ -313,6 +325,7 @@ fun PickerScreen(
                     VerseGridView(
                         book = selected,
                         chapter = selectedCh,
+                        maxVerseNumber = state.selectedChapterMaxVerse,
                         fontFamily = fontFamily,
                         onSelectVerse = { v -> navigateAndReset(selected.id, selectedCh.chapterNumber, v) },
                     )
@@ -360,18 +373,8 @@ private fun BookListSection(
     // Automatic 1-column fallback at large fontScale (>= 1.5x) on narrow phones (Item #15)
     val effectiveCompactGrid = compactGrid && !(fontScale >= 1.5f && screenWidthDp < 420)
 
-    // Item 5: Live book-name filtering when typing in the top quick-jump bar
-    val trimmedQuery = filterQuery.trim()
-    val bookNameQuery = trimmedQuery.replace(Regex("""\s+\d.*$"""), "").trim()
-    val filteredBooks = if (bookNameQuery.isNotEmpty()) {
-        books.filter { b ->
-            b.name.contains(bookNameQuery, ignoreCase = true) ||
-                b.shortName.contains(bookNameQuery, ignoreCase = true) ||
-                b.code.contains(bookNameQuery, ignoreCase = true)
-        }
-    } else {
-        books
-    }
+    val bookNameQuery = filterQuery.trim()
+    val filteredBooks = books
 
     val grouped: List<Pair<String, List<BookEntity>>> = when (canonOrder) {
         CanonOrder.PROTESTANT -> listOf(
@@ -424,7 +427,14 @@ private fun BookListSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     for ((title, _) in grouped) {
                         val chipLabel = when {
                             title.startsWith("OLD") -> "OT"
@@ -484,7 +494,19 @@ private fun BookListSection(
             Box(Modifier.fillMaxWidth().height(0.75.dp).background(palette.hairline.copy(alpha = 0.7f)))
         }
 
-        LazyColumn(
+        if (grouped.isEmpty() && bookNameQuery.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(24.dp),
+            ) {
+                BasicText(
+                    text = "No matching books.",
+                    style = TextStyle(fontFamily = fontFamily, fontSize = 14.5.sp, fontStyle = FontStyle.Italic, color = palette.inkSecondary),
+                )
+            }
+        } else LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 32.dp),
@@ -849,13 +871,14 @@ private fun BookChapterAndPericopeView(
 private fun VerseGridView(
     book: BookEntity,
     chapter: ChapterEntity,
+    maxVerseNumber: Int,
     fontFamily: androidx.compose.ui.text.font.FontFamily,
     onSelectVerse: (Int) -> Unit,
 ) {
     val palette = LocalBsbPalette.current
     val fontScale = LocalDensity.current.fontScale
     val verseCellMinDp = (56f * fontScale.coerceAtLeast(1f)).coerceAtMost(104f).dp
-    val verses = (1..chapter.verseCount.coerceAtLeast(1)).toList()
+    val verses = (1..maxOf(maxVerseNumber, chapter.verseCount).coerceAtLeast(1)).toList()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
