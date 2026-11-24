@@ -18,11 +18,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,9 +51,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -70,9 +70,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,6 +82,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -93,26 +94,26 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.bsbapp.data.bible.BlockEntity
-import com.bsbapp.data.bible.BookEntity
 import com.bsbapp.data.prefs.PageTapMode
 import com.bsbapp.data.prefs.ReadingMode
 import com.bsbapp.data.repository.BookContent
 import com.bsbapp.ui.theme.BsbFonts
 import com.bsbapp.ui.theme.LocalBsbPalette
 import com.bsbapp.ui.theme.LocalInstantCutMotion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class ReaderKeyCommand {
@@ -121,13 +122,6 @@ private enum class ReaderKeyCommand {
     SCROLL_DOWN,
     SCROLL_UP,
 }
-
-/**
- * Poetry & Wisdom books + Lamentations preserve continuous multi-chapter scrolling;
- * all other 60 books stop calmly at chapter boundaries in Scroll Mode (Item #8).
- */
-internal fun isContinuousScrollBook(book: BookEntity): Boolean =
-    book.genre == "Poetry & Wisdom" || book.code == "LAM"
 
 /**
  * Physical hinge posture observed via Jetpack WindowManager FoldingFeature.
@@ -421,7 +415,9 @@ fun ReaderScreen(
                     }
                     BookTitleHeaderRaw(
                         bookName = last.bookName,
-                        subtitle = if (last.chapterNumber > 1) "Chapter ${last.chapterNumber}" else null,
+                        subtitle = if (last.chapterNumber > 1) {
+                            if (last.bookName == "Psalms") "Psalm ${last.chapterNumber}" else "Chapter ${last.chapterNumber}"
+                        } else null,
                         settings = uiState.settings,
                         metrics = metrics,
                     )
@@ -465,7 +461,7 @@ fun ReaderScreen(
                         uiState.noteEditor != null -> {
                             MarginNoteEditorSheet(
                                 editor = uiState.noteEditor,
-                                bookName = uiState.currentBook?.name ?: "",
+                                bookName = uiState.bookNameFor(uiState.noteEditor.bookId),
                                 fontChoice = uiState.settings.fontChoice,
                                 isFlexBottomDeck = true,
                                 onBodyChange = { viewModel.updateNoteEditorBody(it) },
@@ -508,7 +504,7 @@ fun ReaderScreen(
                         }
                         uiState.activeSelection != null -> {
                             CompactSelectionBar(
-                                bookName = uiState.currentBook?.name ?: "",
+                                bookName = uiState.bookNameFor(uiState.activeSelection.bookId),
                                 selection = uiState.activeSelection,
                                 lastHighlightStyle = uiState.settings.lastHighlightStyle,
                                 copyFormat = uiState.settings.copyFormat,
@@ -558,7 +554,6 @@ fun ReaderScreen(
                                     CoordinatedBottomStatusSlot(
                                         transientMessage = uiState.transientMessage,
                                         versePeek = uiState.versePeek,
-                                        ribbons = uiState.ribbons,
                                         fontChoice = uiState.settings.fontChoice,
                                         isNarrowScreen = isNarrowScreen,
                                         onOpenPicker = {
@@ -566,12 +561,13 @@ fun ReaderScreen(
                                             onOpenPicker()
                                         },
                                         onOpenReferences = { cue ->
-                                            viewModel.openReferencesForVerse(cue.chapterNumber, cue.verseNumber)
+                                            viewModel.openReferencesForVerse(
+                                                chapterNumber = cue.chapterNumber,
+                                                verseNumber = cue.verseNumber,
+                                                bookId = cue.bookId,
+                                            )
                                         },
                                         onAddNote = { viewModel.openNoteEditorForCurrentVerse(forceNew = false) },
-                                        onDropRibbon = { ribbon, cue ->
-                                            viewModel.dropRibbonAtVerse(ribbon, cue.chapterNumber, cue.verseNumber, cue.blockId)
-                                        },
                                         onSummonChrome = { viewModel.showChrome() },
                                         pendingUndo = uiState.pendingUndo,
                                         onUndoDelete = { viewModel.undoLastDelete() },
@@ -625,7 +621,6 @@ fun ReaderScreen(
                 CoordinatedBottomStatusSlot(
                     transientMessage = uiState.transientMessage,
                     versePeek = uiState.versePeek,
-                    ribbons = uiState.ribbons,
                     fontChoice = uiState.settings.fontChoice,
                     isNarrowScreen = isNarrowScreen,
                     onOpenPicker = {
@@ -633,12 +628,13 @@ fun ReaderScreen(
                         onOpenPicker()
                     },
                     onOpenReferences = { cue ->
-                        viewModel.openReferencesForVerse(cue.chapterNumber, cue.verseNumber)
+                        viewModel.openReferencesForVerse(
+                            chapterNumber = cue.chapterNumber,
+                            verseNumber = cue.verseNumber,
+                            bookId = cue.bookId,
+                        )
                     },
                     onAddNote = { viewModel.openNoteEditorForCurrentVerse(forceNew = false) },
-                    onDropRibbon = { ribbon, cue ->
-                        viewModel.dropRibbonAtVerse(ribbon, cue.chapterNumber, cue.verseNumber, cue.blockId)
-                    },
                     onSummonChrome = { viewModel.showChrome() },
                     pendingUndo = uiState.pendingUndo,
                     onUndoDelete = { viewModel.undoLastDelete() },
@@ -676,7 +672,7 @@ fun ReaderScreen(
 
             uiState.activeSelection?.let { sel ->
                 CompactSelectionBar(
-                    bookName = uiState.currentBook?.name ?: "",
+                    bookName = uiState.bookNameFor(sel.bookId),
                     selection = sel,
                     lastHighlightStyle = uiState.settings.lastHighlightStyle,
                     copyFormat = uiState.settings.copyFormat,
@@ -797,7 +793,7 @@ fun ReaderScreen(
                 lastNoteEditor?.let { editor ->
                     MarginNoteEditorSheet(
                         editor = editor,
-                        bookName = uiState.currentBook?.name ?: "",
+                        bookName = uiState.bookNameFor(editor.bookId),
                         fontChoice = uiState.settings.fontChoice,
                         isFlexBottomDeck = false,
                         onBodyChange = { viewModel.updateNoteEditorBody(it) },
@@ -817,10 +813,42 @@ fun ReaderScreen(
 
 private val NON_OPENING_STYLES = setOf("b", "ms", "mr", "qa", "d")
 
+private sealed interface ScrollStreamItem {
+    val key: String
+    val bookContent: BookContent
+
+    data class BookHeader(
+        override val bookContent: BookContent,
+    ) : ScrollStreamItem {
+        override val key: String get() = "book_header_${bookContent.book.id}"
+    }
+
+    data class BlockItem(
+        override val bookContent: BookContent,
+        val block: BlockEntity,
+        val previousBlock: BlockEntity?,
+        val nextBlock: BlockEntity?,
+        val isFirstContentBlockOfChapter: Boolean,
+        val showPsalmChapterHeading: Boolean,
+    ) : ScrollStreamItem {
+        override val key: String get() = "block_${block.id}"
+    }
+
+    data class BookEndOrnament(
+        override val bookContent: BookContent,
+    ) : ScrollStreamItem {
+        override val key: String get() = "book_ornament_${bookContent.book.id}"
+    }
+}
+
+private const val SCROLL_TOP_SENTINEL_COUNT = 1
+
 /**
- * Chapter-Bounded Vertical Scroll Reader (with Continuous Scroll exception for Poetry & Wisdom + Lamentations):
+ * Continuous Vertical Scroll Reader across all chapters and books:
+ * - Scrolls seamlessly across chapter boundaries AND into adjacent books without buttons.
+ * - Uses a 1dp top sentinel so prepending the previous book preserves scroll position atomically by key.
  * - Dedicated footMarginDp bottom screen margin with soft 14dp paper fade (crisp edge in E-Ink mode).
- * - Excludes blank-text blocks from firstContentBlockIdsByChapter (fixes Zephaniah 1 drop cap).
+ * - Excludes blank-text blocks from firstContentBlockIdsByChapter (fixes Zephaniah 1 chapter numeral).
  * - Resolves previousVisibleBlock skipping invisible `r` and hidden `s1`/`s2`.
  * - Computes live visible verse span for UnifiedReaderHeader.
  * - Background tap handler routes empty margin/whitespace taps to `viewModel.onMarginOrWhitespaceTapped()`.
@@ -844,37 +872,44 @@ private fun ScrollReaderCanvas(
     val fontFamily = BsbFonts.forChoice(uiState.settings.fontChoice)
     val instantCut = LocalInstantCutMotion.current
     val listState = rememberLazyListState()
-    val layoutRegistry = remember(bookContent.book.id) { ReaderBlockLayoutRegistry() }
+    val layoutRegistry = remember { ReaderBlockLayoutRegistry() }
 
-    val continuousScroll = remember(bookContent.book.id) { isContinuousScrollBook(bookContent.book) }
-    val activeChapter = uiState.currentChapter.coerceIn(1, bookContent.book.chapterCount)
+    val loadedBooks = uiState.loadedScrollBooks.ifEmpty { listOf(bookContent) }
 
-    // Filter to visible blocks; scope to activeChapter for the 60 chapter-bounded books!
-    val visibleBlocks = remember(
-        bookContent.book.id,
-        continuousScroll,
-        activeChapter,
-        uiState.settings.showSectionHeadings,
-    ) {
-        bookContent.blocks.filter { b ->
-            val inScope = continuousScroll || b.chapterNumber == activeChapter
-            inScope && b.isParallelRef == 0 && (b.isHeading == 0 || uiState.settings.showSectionHeadings)
-        }
-    }
-
-    val showBookHeader = continuousScroll || activeChapter == 1
-
-    val firstContentBlockIdsByChapter = remember(bookContent.book.id, bookContent.blocks.size) {
-        val map = HashMap<Int, Int>()
-        for (b in bookContent.blocks) {
-            if (b.isHeading == 0 && b.isParallelRef == 0 && b.style !in NON_OPENING_STYLES && b.text.isNotBlank()) {
-                map.putIfAbsent(b.chapterNumber, b.id)
+    val streamItems = remember(loadedBooks, uiState.settings.showSectionHeadings) {
+        val result = ArrayList<ScrollStreamItem>()
+        for (bc in loadedBooks) {
+            result.add(ScrollStreamItem.BookHeader(bc))
+            val firstContentByChapter = HashMap<Int, Int>()
+            for (b in bc.blocks) {
+                if (b.isHeading == 0 && b.isParallelRef == 0 && b.style !in NON_OPENING_STYLES && b.text.isNotBlank()) {
+                    firstContentByChapter.putIfAbsent(b.chapterNumber, b.id)
+                }
             }
+            val visible = bc.blocks.filter { b ->
+                b.isParallelRef == 0 && (b.isHeading == 0 || uiState.settings.showSectionHeadings)
+            }
+            val psalmHeadingByChapter = psalmHeadingBlockIdsByChapter(bc.book, visible)
+            for (i in visible.indices) {
+                val blk = visible[i]
+                result.add(
+                    ScrollStreamItem.BlockItem(
+                        bookContent = bc,
+                        block = blk,
+                        previousBlock = if (i > 0) visible[i - 1] else null,
+                        nextBlock = visible.getOrNull(i + 1),
+                        isFirstContentBlockOfChapter = firstContentByChapter[blk.chapterNumber] == blk.id,
+                        showPsalmChapterHeading = psalmHeadingByChapter[blk.chapterNumber] == blk.id,
+                    )
+                )
+            }
+            result.add(ScrollStreamItem.BookEndOrnament(bc))
         }
-        map
+        result
     }
-    val bookOpeningBlockId = firstContentBlockIdsByChapter[1]
+
     val isLandscapeViewport = viewportWidthDp >= 600.dp
+    var hasInitializedScroll by remember(uiState.scrollRequestNonce) { mutableStateOf(false) }
 
     LaunchedEffect(volumeKeyEvents, instantCut) {
         volumeKeyEvents.collect { delta ->
@@ -899,10 +934,9 @@ private fun ScrollReaderCanvas(
         }
     }
 
+    // Programmatic scroll ONLY on explicit jumps (scrollRequestNonce) or typography/viewport reflows;
+    // NEVER re-triggered when scrolling naturally across chapters or books!
     LaunchedEffect(
-        bookContent.book.id,
-        activeChapter,
-        continuousScroll,
         uiState.scrollRequestNonce,
         uiState.settings.fontChoice,
         uiState.settings.fontSizeSp,
@@ -913,18 +947,34 @@ private fun ScrollReaderCanvas(
         isLandscapeViewport,
         isFlexTabletop,
     ) {
-        val headerOffset = if (showBookHeader) 1 else 0
-        val activeIdx = if (uiState.currentBlockId > 0) {
-            visibleBlocks.indexOfFirst { it.id == uiState.currentBlockId }.takeIf { it >= 0 } ?: 0
-        } else {
-            0
-        }
+        if (streamItems.isEmpty()) return@LaunchedEffect
+        val targetBookId = uiState.currentBook?.id ?: bookContent.book.id
         val fraction = uiState.currentBlockScrollFraction.coerceIn(0f, 0.95f)
-        val isChapterTop = uiState.currentVerse <= 1 && activeIdx <= 2 && fraction < 0.01f
-        val targetItemIndex = if (isChapterTop) 0 else (activeIdx + headerOffset).coerceIn(0, (visibleBlocks.size - 1 + headerOffset).coerceAtLeast(0))
+        val isBookTop = uiState.currentChapter <= 1 && uiState.currentVerse <= 1 && fraction < 0.01f
+
+        val streamIdx = if (isBookTop) {
+            streamItems.indexOfFirst { it is ScrollStreamItem.BookHeader && it.bookContent.book.id == targetBookId }
+                .takeIf { it >= 0 } ?: 0
+        } else {
+            val blockMatch = if (uiState.currentBlockId > 0) {
+                streamItems.indexOfFirst { it is ScrollStreamItem.BlockItem && it.block.id == uiState.currentBlockId }
+                    .takeIf { it >= 0 }
+            } else null
+            blockMatch
+                ?: streamItems.indexOfFirst {
+                    it is ScrollStreamItem.BlockItem &&
+                        it.bookContent.book.id == targetBookId &&
+                        it.block.chapterNumber == uiState.currentChapter
+                }.takeIf { it >= 0 }
+                ?: streamItems.indexOfFirst { it is ScrollStreamItem.BookHeader && it.bookContent.book.id == targetBookId }
+                    .takeIf { it >= 0 }
+                ?: 0
+        }
+        val targetItemIndex = (SCROLL_TOP_SENTINEL_COUNT + streamIdx)
+            .coerceIn(SCROLL_TOP_SENTINEL_COUNT, SCROLL_TOP_SENTINEL_COUNT + streamItems.lastIndex)
 
         val currentVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
-        if (currentVisible != null && currentVisible.size > 0 && targetItemIndex >= headerOffset) {
+        if (!isBookTop && currentVisible != null && currentVisible.size > 0) {
             val initialPx = (currentVisible.size * fraction).roundToInt()
                 .coerceIn(0, (currentVisible.size - 1).coerceAtLeast(0))
             listState.scrollToItem(targetItemIndex, initialPx)
@@ -932,7 +982,7 @@ private fun ScrollReaderCanvas(
             listState.scrollToItem(targetItemIndex, 0)
         }
 
-        if (fraction > 0.005f && targetItemIndex >= headerOffset) {
+        if (!isBookTop && fraction > 0.005f) {
             withFrameNanos { }
             val measuredItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
             if (measuredItem != null && measuredItem.size > 0) {
@@ -941,40 +991,42 @@ private fun ScrollReaderCanvas(
                 listState.scrollToItem(targetItemIndex, offsetPx)
             }
         }
+        withFrameNanos { }
+        hasInitializedScroll = true
     }
 
-    var visibleVerseSpanLabel by remember(bookContent.book.id, activeChapter) {
-        mutableStateOf("$activeChapter:1")
+    var visibleVerseSpanLabel by remember(bookContent.book.id) {
+        mutableStateOf("${uiState.currentChapter}:${uiState.currentVerse}")
     }
-    var isAtBookHeaderTop by remember(bookContent.book.id, activeChapter) {
-        mutableStateOf(showBookHeader)
+    var isAtBookHeaderTop by remember(bookContent.book.id) {
+        mutableStateOf(uiState.currentChapter == 1 && uiState.currentVerse <= 1)
     }
 
-    LaunchedEffect(listState, bookContent.book.id, visibleBlocks, showBookHeader) {
-        val headerOffset = if (showBookHeader) 1 else 0
+    LaunchedEffect(listState, streamItems, hasInitializedScroll) {
+        if (streamItems.isEmpty() || !hasInitializedScroll) return@LaunchedEffect
         snapshotFlow {
             val firstIdx = listState.firstVisibleItemIndex
             val firstOff = listState.firstVisibleItemScrollOffset
             val visItems = listState.layoutInfo.visibleItemsInfo
             val itemH = visItems.firstOrNull { it.index == firstIdx }?.size ?: 0
-            val atHeader = showBookHeader && firstIdx == 0 && firstOff < 120
-            val mappedBlockIdx = when {
-                firstIdx < headerOffset -> 0
-                firstIdx - headerOffset < visibleBlocks.size -> firstIdx - headerOffset
-                else -> (visibleBlocks.lastIndex).coerceAtLeast(0)
-            }
-            val frac = if (firstIdx >= headerOffset && itemH > 0) {
+            val mappedStreamIdx = (firstIdx - SCROLL_TOP_SENTINEL_COUNT).coerceIn(0, streamItems.lastIndex)
+            val firstItem = streamItems[mappedStreamIdx]
+            val activeBookId = firstItem.bookContent.book.id
+            val atHeader = firstItem is ScrollStreamItem.BookHeader && firstOff < 120
+            val frac = if (firstItem is ScrollStreamItem.BlockItem && itemH > 0) {
                 (firstOff.toFloat() / itemH.toFloat()).coerceIn(0f, 0.98f)
             } else 0f
 
-            // Compute live visible verse span from all visible content items
+            // Compute live visible verse span from visible blocks belonging to the active book
             var sCh: Int? = null
             var sV: Int? = null
             var eCh: Int? = null
             var eV: Int? = null
             for (info in visItems) {
-                val bIdx = info.index - headerOffset
-                val b = visibleBlocks.getOrNull(bIdx) ?: continue
+                val sIdx = info.index - SCROLL_TOP_SENTINEL_COUNT
+                val item = streamItems.getOrNull(sIdx) as? ScrollStreamItem.BlockItem ?: continue
+                if (item.bookContent.book.id != activeBookId) continue
+                val b = item.block
                 if (b.startVerse != null) {
                     if (sCh == null) {
                         sCh = b.chapterNumber
@@ -985,48 +1037,96 @@ private fun ScrollReaderCanvas(
                 }
             }
             val spanStr = when {
-                sCh == null || sV == null -> "$activeChapter:1"
+                sCh == null || sV == null -> "1:1"
                 eCh != null && eCh != sCh -> "$sCh:$sV–$eCh:${eV ?: sV}"
                 eV != null && eV > sV -> "$sCh:$sV–$eV"
                 else -> "$sCh:$sV"
             }
 
-            listOf(mappedBlockIdx, (frac * 100f).roundToInt(), if (listState.isScrollInProgress) 1 else 0, if (atHeader) 1 else 0, spanStr)
+            val lastVisIdx = visItems.lastOrNull()?.index ?: 0
+            val nearEnd = lastVisIdx >= SCROLL_TOP_SENTINEL_COUNT + streamItems.lastIndex - 16
+            val nearStart = firstIdx <= SCROLL_TOP_SENTINEL_COUNT + 12
+
+            listOf(
+                mappedStreamIdx,
+                (frac * 100f).roundToInt(),
+                if (listState.isScrollInProgress) 1 else 0,
+                if (atHeader) 1 else 0,
+                spanStr,
+                if (nearEnd) 1 else 0,
+                if (nearStart) 1 else 0,
+            )
         }
             .distinctUntilChanged()
             .collect { tuple ->
-                val blockIdx = tuple[0] as Int
+                val streamIdx = tuple[0] as Int
                 val quantizedFrac = (tuple[1] as Int) / 100f
                 val scrolling = (tuple[2] as Int) == 1
                 isAtBookHeaderTop = (tuple[3] as Int) == 1
                 visibleVerseSpanLabel = tuple[4] as String
+                val nearEnd = (tuple[5] as Int) == 1
+                val nearStart = (tuple[6] as Int) == 1
 
                 if (scrolling) onTouchActivity()
-                val blk = visibleBlocks.getOrNull(blockIdx)
-                if (blk != null) {
-                    val segs = bookContent.segmentsByBlock[blk.id].orEmpty()
-                    val v = if (segs.size > 1 && blk.text.isNotEmpty() && quantizedFrac > 0.01f) {
-                        val approxChar = (blk.text.length * quantizedFrac).roundToInt().coerceIn(0, blk.text.length)
-                        segs.firstOrNull { approxChar in it.startChar..it.endChar }?.verseNumber
-                            ?: segs.minByOrNull { seg ->
-                                when {
-                                    approxChar < seg.startChar -> seg.startChar - approxChar
-                                    approxChar > seg.endChar -> approxChar - seg.endChar
-                                    else -> 0
-                                }
-                            }?.verseNumber
-                            ?: blk.startVerse
-                            ?: 1
-                    } else {
-                        blk.startVerse ?: 1
+                if (hasInitializedScroll) {
+                    if (nearEnd) viewModel.ensureNextBookLoadedForScroll()
+                    if (nearStart) viewModel.ensurePreviousBookLoadedForScroll()
+                }
+
+                val item = streamItems.getOrNull(streamIdx)
+                when (item) {
+                    is ScrollStreamItem.BookHeader -> {
+                        val firstBlk = item.bookContent.blocks.firstOrNull { it.isParallelRef == 0 }
+                        viewModel.onReadingPositionChanged(
+                            chapterNumber = 1,
+                            verseNumber = 1,
+                            blockId = firstBlk?.id ?: 0,
+                            scrollFraction = 0f,
+                            dissolveChrome = scrolling,
+                            bookId = item.bookContent.book.id,
+                        )
                     }
-                    viewModel.onReadingPositionChanged(
-                        chapterNumber = blk.chapterNumber,
-                        verseNumber = v,
-                        blockId = blk.id,
-                        scrollFraction = quantizedFrac,
-                        dissolveChrome = scrolling,
-                    )
+                    is ScrollStreamItem.BlockItem -> {
+                        val blk = item.block
+                        val segs = item.bookContent.segmentsByBlock[blk.id].orEmpty()
+                        val v = if (segs.size > 1 && blk.text.isNotEmpty() && quantizedFrac > 0.01f) {
+                            val approxChar = (blk.text.length * quantizedFrac).roundToInt().coerceIn(0, blk.text.length)
+                            segs.firstOrNull { approxChar in it.startChar..it.endChar }?.verseNumber
+                                ?: segs.minByOrNull { seg ->
+                                    when {
+                                        approxChar < seg.startChar -> seg.startChar - approxChar
+                                        approxChar > seg.endChar -> approxChar - seg.endChar
+                                        else -> 0
+                                    }
+                                }?.verseNumber
+                                ?: blk.startVerse
+                                ?: 1
+                        } else {
+                            blk.startVerse ?: 1
+                        }
+                        viewModel.onReadingPositionChanged(
+                            chapterNumber = blk.chapterNumber,
+                            verseNumber = v,
+                            blockId = blk.id,
+                            scrollFraction = quantizedFrac,
+                            dissolveChrome = scrolling,
+                            bookId = item.bookContent.book.id,
+                        )
+                    }
+                    is ScrollStreamItem.BookEndOrnament -> {
+                        val lastBlk = item.bookContent.blocks.lastOrNull { it.isParallelRef == 0 }
+                        if (lastBlk != null) {
+                            viewModel.onReadingPositionChanged(
+                                chapterNumber = lastBlk.chapterNumber,
+                                verseNumber = lastBlk.endVerse ?: lastBlk.startVerse ?: 1,
+                                blockId = lastBlk.id,
+                                scrollFraction = 0f,
+                                dissolveChrome = scrolling,
+                                bookId = item.bookContent.book.id,
+                            )
+                        }
+                    }
+                    null -> Unit
                 }
             }
     }
@@ -1081,142 +1181,88 @@ private fun ScrollReaderCanvas(
                     bottom = 44.dp,
                 ),
             ) {
-                if (showBookHeader) {
-                    item(key = "book_header_${bookContent.book.id}") {
-                        BookTitleHeader(
-                            book = bookContent.book,
-                            settings = uiState.settings,
-                            metrics = metrics,
-                        )
-                    }
+                // 1dp sentinel so firstVisibleItemIndex >= 1 allows atomic key-based anchor retention when prepending previous book
+                item(key = "scroll_top_sentinel") {
+                    Spacer(Modifier.height(1.dp))
                 }
 
-                itemsIndexed(
-                    items = visibleBlocks,
-                    key = { _, blk -> blk.id },
-                ) { index, block ->
-                    val prev = if (index > 0) visibleBlocks[index - 1] else null
-                    val next = visibleBlocks.getOrNull(index + 1)
-                    ScriptureParagraphBlock(
-                        block = block,
-                        previousBlock = prev,
-                        nextBlock = next,
-                        bookContent = bookContent,
-                        settings = uiState.settings,
-                        metrics = metrics,
-                        highlights = uiState.bookHighlights,
-                        notes = uiState.bookNotes,
-                        expandedNoteIds = uiState.expandedNoteIds,
-                        activeSelection = uiState.activeSelection,
-                        arrivalHighlightVerse = uiState.arrivalHighlightVerse,
-                        narrowPortraitGutters = narrowPortrait,
-                        isFirstContentBlockOfChapter = firstContentBlockIdsByChapter[block.chapterNumber] == block.id,
-                        isBookOpeningBlock = block.id == bookOpeningBlockId,
-                        onVerseTapped = { blk, rawOff ->
-                            onTouchActivity()
-                            viewModel.onVerseTapped(blk, rawOff)
-                        },
-                        onWordLongPressed = { blk, rawOff ->
-                            onTouchActivity()
-                            viewModel.startWordSelection(blk, rawOff)
-                        },
-                        onDragSelectRange = { blk, anchorRaw, curRaw ->
-                            onTouchActivity()
-                            viewModel.updateDragSelection(blk, anchorRaw, curRaw)
-                        },
-                        onOpenReferences = { blk, verseNum ->
-                            onTouchActivity()
-                            viewModel.openReferencesForBlock(blk, verseNum)
-                        },
-                        onToggleNoteExpanded = { noteId -> viewModel.toggleMarginNoteExpanded(noteId) },
-                        onEditNote = { note -> viewModel.openNoteEditorForExisting(note) },
-                        isScrollInProgress = { listState.isScrollInProgress },
-                        layoutRegistry = layoutRegistry,
-                        onCrossBlockDragSelect = { anchorBlk, anchorRaw, targetBlk, targetRaw ->
-                            onTouchActivity()
-                            viewModel.updateCrossBlockDragSelection(anchorBlk, anchorRaw, targetBlk, targetRaw)
-                        },
-                        onDragStartHandle = { targetBlk, targetRaw ->
-                            onTouchActivity()
-                            viewModel.updateSelectionStartHandle(targetBlk, targetRaw)
-                        },
-                        onDragEndHandle = { targetBlk, targetRaw ->
-                            onTouchActivity()
-                            viewModel.updateSelectionEndHandle(targetBlk, targetRaw)
-                        },
-                    )
-                }
-
-                // Chapter-end / Book-end ornament & >= 48dp Previous / Next navigation controls (Item #8)
-                item(key = "footer_${bookContent.book.id}_$activeChapter") {
-                    val isLastChapterOfBook = activeChapter >= bookContent.book.chapterCount
-                    val isFirstChapterOfBook = activeChapter <= 1
-                    val prevLabel = if (continuousScroll || isFirstChapterOfBook) "← Previous Book" else "← Chapter ${activeChapter - 1}"
-                    val nextLabel = if (continuousScroll || isLastChapterOfBook) "Next Book →" else "Chapter ${activeChapter + 1} →"
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 28.dp, bottom = 20.dp, start = 16.dp, end = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Box(Modifier.width(34.dp).height(0.75.dp).background(palette.hairline))
-                            BasicText(
-                                text = "  ❦  ",
-                                style = TextStyle(fontFamily = fontFamily, fontSize = 11.sp, color = palette.accent.copy(alpha = 0.7f)),
+                items(
+                    items = streamItems,
+                    key = { it.key },
+                ) { item ->
+                    when (item) {
+                        is ScrollStreamItem.BookHeader -> {
+                            BookTitleHeader(
+                                book = item.bookContent.book,
+                                settings = uiState.settings,
+                                metrics = metrics,
                             )
-                            Box(Modifier.width(34.dp).height(0.75.dp).background(palette.hairline))
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
+                        is ScrollStreamItem.BlockItem -> {
+                            val itemBookId = item.bookContent.book.id
+                            ScriptureParagraphBlock(
+                                block = item.block,
+                                previousBlock = item.previousBlock,
+                                nextBlock = item.nextBlock,
+                                bookContent = item.bookContent,
+                                settings = uiState.settings,
+                                metrics = metrics,
+                                highlights = uiState.highlightsByBook[itemBookId].orEmpty(),
+                                notes = uiState.notesByBook[itemBookId].orEmpty(),
+                                expandedNoteIds = uiState.expandedNoteIds,
+                                activeSelection = uiState.activeSelection?.takeIf { it.bookId == itemBookId },
+                                arrivalHighlightVerse = uiState.arrivalHighlightVerse?.takeIf { itemBookId == bookContent.book.id },
+                                narrowPortraitGutters = narrowPortrait,
+                                isFirstContentBlockOfChapter = item.isFirstContentBlockOfChapter,
+                                showPsalmChapterHeading = item.showPsalmChapterHeading,
+                                onVerseTapped = { blk, rawOff ->
+                                    onTouchActivity()
+                                    viewModel.onVerseTapped(blk, rawOff)
+                                },
+                                onWordLongPressed = { blk, rawOff ->
+                                    onTouchActivity()
+                                    viewModel.startWordSelection(blk, rawOff)
+                                },
+                                onDragSelectRange = { blk, anchorRaw, curRaw ->
+                                    onTouchActivity()
+                                    viewModel.updateDragSelection(blk, anchorRaw, curRaw)
+                                },
+                                onOpenReferences = { blk, verseNum ->
+                                    onTouchActivity()
+                                    viewModel.openReferencesForBlock(blk, verseNum)
+                                },
+                                onToggleNoteExpanded = { noteId -> viewModel.toggleMarginNoteExpanded(noteId) },
+                                onEditNote = { note -> viewModel.openNoteEditorForExisting(note) },
+                                isScrollInProgress = { listState.isScrollInProgress },
+                                layoutRegistry = layoutRegistry,
+                                onCrossBlockDragSelect = { anchorBlk, anchorRaw, targetBlk, targetRaw ->
+                                    onTouchActivity()
+                                    viewModel.updateCrossBlockDragSelection(anchorBlk, anchorRaw, targetBlk, targetRaw)
+                                },
+                                onDragStartHandle = { targetBlk, targetRaw ->
+                                    onTouchActivity()
+                                    viewModel.updateSelectionStartHandle(targetBlk, targetRaw)
+                                },
+                                onDragEndHandle = { targetBlk, targetRaw ->
+                                    onTouchActivity()
+                                    viewModel.updateSelectionEndHandle(targetBlk, targetRaw)
+                                },
+                            )
+                        }
+                        is ScrollStreamItem.BookEndOrnament -> {
+                            Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        if (continuousScroll) {
-                                            viewModel.navigateAdjacentBook(-1, openAtBookEnd = true)
-                                        } else {
-                                            viewModel.navigateAdjacentChapter(-1)
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 12.dp),
-                                contentAlignment = Alignment.CenterStart,
+                                    .fillMaxWidth()
+                                    .padding(top = 30.dp, bottom = 26.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
                             ) {
+                                Box(Modifier.width(34.dp).height(0.75.dp).background(palette.hairline))
                                 BasicText(
-                                    text = prevLabel,
-                                    style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, color = palette.inkSecondary),
+                                    text = "  ❦  ",
+                                    style = TextStyle(fontFamily = fontFamily, fontSize = 11.sp, color = palette.accent.copy(alpha = 0.7f)),
                                 )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(palette.accentSubtle)
-                                    .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        if (continuousScroll) {
-                                            viewModel.navigateAdjacentBook(1)
-                                        } else {
-                                            viewModel.navigateAdjacentChapter(1)
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                contentAlignment = Alignment.CenterEnd,
-                            ) {
-                                BasicText(
-                                    text = nextLabel,
-                                    style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, color = palette.accent, fontWeight = FontWeight.Medium),
-                                )
+                                Box(Modifier.width(34.dp).height(0.75.dp).background(palette.hairline))
                             }
                         }
                     }
@@ -1345,9 +1391,19 @@ private fun PaginatedReaderCanvas(
         ?: bookContent.blocks.getOrNull(uiState.targetBlockIndex)?.id
         ?: bookContent.blocks.firstOrNull()?.id
         ?: 0
-    val anchorCharOffset = uiState.currentCharOffset
+    val anchorCharOffset = if (uiState.currentCharOffset > 0) {
+        uiState.currentCharOffset
+    } else if (uiState.currentBlockScrollFraction > 0.01f) {
+        val blk = bookContent.blocks.firstOrNull { it.id == anchorBlockId }
+        if (blk != null && blk.text.isNotEmpty()) {
+            (blk.text.length * uiState.currentBlockScrollFraction).roundToInt().coerceIn(0, blk.text.length)
+        } else 0
+    } else 0
 
-    var paginated by remember(
+    val latestAnchorBlockId by rememberUpdatedState(anchorBlockId)
+    val latestAnchorCharOffset by rememberUpdatedState(anchorCharOffset)
+
+    val paginationKey = listOf(
         bookContent.book.id,
         uiState.scrollRequestNonce,
         calibrated,
@@ -1358,7 +1414,9 @@ private fun PaginatedReaderCanvas(
         uiState.expandedNoteIds,
         columnWidthDp.roundToInt(),
         pageHeightDp.roundToInt(),
-    ) {
+    )
+    var lastPaginationKey by remember { mutableStateOf<List<Any?>?>(null) }
+    var paginated by remember {
         mutableStateOf(
             BookPaginator.buildAnchoredPageImmediate(
                 content = bookContent,
@@ -1376,38 +1434,10 @@ private fun PaginatedReaderCanvas(
             )
         )
     }
-    var currentPageIdx by remember(
-        bookContent.book.id,
-        uiState.scrollRequestNonce,
-        calibrated,
-        uiState.settings.showSectionHeadings,
-        uiState.settings.showVerseNumbers,
-        uiState.settings.chapterNumeralStyle,
-        uiState.bookNotes.size,
-        uiState.expandedNoteIds,
-        columnWidthDp.roundToInt(),
-        pageHeightDp.roundToInt(),
-    ) {
-        mutableIntStateOf(paginated.anchoredPageIndex)
-    }
+    var currentPageIdx by remember { mutableIntStateOf(paginated.anchoredPageIndex) }
 
-    // Debounce background full-book repagination by 120ms during live slider drags while Step 1 stays instant!
-    LaunchedEffect(
-        bookContent.book.id,
-        uiState.scrollRequestNonce,
-        calibrated,
-        uiState.settings.showSectionHeadings,
-        uiState.settings.showVerseNumbers,
-        uiState.settings.chapterNumeralStyle,
-        uiState.bookNotes.size,
-        uiState.expandedNoteIds,
-        columnWidthDp.roundToInt(),
-        pageHeightDp.roundToInt(),
-    ) {
-        if (uiState.displaySheetVisible) {
-            delay(120)
-        }
-        val full = BookPaginator.paginateFullBook(
+    if (lastPaginationKey != null && lastPaginationKey != paginationKey) {
+        val immediate = BookPaginator.buildAnchoredPageImmediate(
             content = bookContent,
             settings = uiState.settings,
             metrics = metrics,
@@ -1421,8 +1451,61 @@ private fun PaginatedReaderCanvas(
             anchorCharOffset = anchorCharOffset,
             measurer = pageMeasurer,
         )
-        paginated = full
-        currentPageIdx = if (isTwoPageSpread) (full.anchoredPageIndex / 2) * 2 else full.anchoredPageIndex
+        paginated = immediate
+        currentPageIdx = immediate.anchoredPageIndex
+    }
+    lastPaginationKey = paginationKey
+
+    // Two-stage background full-book pagination:
+    // Stage 1: Instant (<15ms) calibrated full-book layout so page turning is IMMEDIATELY responsive.
+    // Stage 2: Exact Skia TextMeasurer refinement re-anchored to the reader's live position.
+    LaunchedEffect(paginationKey) {
+        if (uiState.displaySheetVisible) {
+            delay(120)
+        }
+        val fastFull = BookPaginator.paginateFullBook(
+            content = bookContent,
+            settings = uiState.settings,
+            metrics = metrics,
+            calibrated = calibrated,
+            bookNotes = uiState.bookNotes,
+            expandedNoteIds = uiState.expandedNoteIds,
+            columnWidthDp = columnWidthDp,
+            pageHeightDp = pageHeightDp,
+            narrowPortrait = narrowPortrait,
+            anchorBlockId = latestAnchorBlockId,
+            anchorCharOffset = latestAnchorCharOffset,
+            measurer = FallbackPageMeasurer(calibrated),
+        )
+        paginated = fastFull
+        val fastIdx = BookPaginator.findAnchoredPageIndex(fastFull.pages, latestAnchorBlockId, latestAnchorCharOffset)
+        currentPageIdx = if (isTwoPageSpread) (fastIdx / 2) * 2 else fastIdx
+
+        val exactFull = try {
+            BookPaginator.paginateFullBook(
+                content = bookContent,
+                settings = uiState.settings,
+                metrics = metrics,
+                calibrated = calibrated,
+                bookNotes = uiState.bookNotes,
+                expandedNoteIds = uiState.expandedNoteIds,
+                columnWidthDp = columnWidthDp,
+                pageHeightDp = pageHeightDp,
+                narrowPortrait = narrowPortrait,
+                anchorBlockId = latestAnchorBlockId,
+                anchorCharOffset = latestAnchorCharOffset,
+                measurer = pageMeasurer,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        if (exactFull != null && exactFull.pages.isNotEmpty()) {
+            paginated = exactFull
+            val exactIdx = BookPaginator.findAnchoredPageIndex(exactFull.pages, latestAnchorBlockId, latestAnchorCharOffset)
+            currentPageIdx = if (isTwoPageSpread) (exactIdx / 2) * 2 else exactIdx
+        }
     }
 
     val firstContentBlockIdsByChapter = remember(bookContent.book.id) {
@@ -1434,7 +1517,12 @@ private fun PaginatedReaderCanvas(
         }
         map
     }
-    val bookOpeningBlockId = firstContentBlockIdsByChapter[1]
+    val psalmHeadingBlockIdsByChapter = remember(bookContent.book.id, uiState.settings.showSectionHeadings) {
+        val visible = bookContent.blocks.filter { b ->
+            b.isParallelRef == 0 && (b.isHeading == 0 || uiState.settings.showSectionHeadings)
+        }
+        psalmHeadingBlockIdsByChapter(bookContent.book, visible)
+    }
     val pageStep = if (isTwoPageSpread) 2 else 1
 
     fun turnPage(delta: Int) {
@@ -1461,8 +1549,9 @@ private fun PaginatedReaderCanvas(
         }
     }
 
-    val latestTurnPage by rememberUpdatedState(::turnPage)
+    val latestTurnPage by rememberUpdatedState { delta: Int -> turnPage(delta) }
     val latestPageTapMode by rememberUpdatedState(uiState.settings.pageTapMode)
+    val latestHasActiveSelection by rememberUpdatedState(uiState.activeSelection != null)
     val latestHasOpenOverlay by rememberUpdatedState(
         uiState.chromeVisible || uiState.versePeek != null || uiState.activeSelection != null ||
             uiState.displaySheetVisible || uiState.referenceSheet != null || uiState.noteEditor != null
@@ -1477,12 +1566,14 @@ private fun PaginatedReaderCanvas(
             PageTapMode.ONE_HANDED -> latestTurnPage(1) // Either edge advances; swipe right goes back
         }
     }
+    val latestHandleEdgeZoneTap by rememberUpdatedState { zone: Int -> handleEdgeZoneTap(zone) }
+    val stableEdgeTurnCallback = remember { { zone: Int -> latestHandleEdgeZoneTap(zone) } }
 
-    LaunchedEffect(volumeKeyEvents, paginated.pages.size, isTwoPageSpread) {
+    LaunchedEffect(volumeKeyEvents, isTwoPageSpread) {
         volumeKeyEvents.collect { delta -> latestTurnPage(delta) }
     }
 
-    LaunchedEffect(keyboardNavEvents, paginated.pages.size, isTwoPageSpread) {
+    LaunchedEffect(keyboardNavEvents, isTwoPageSpread) {
         keyboardNavEvents.collect { cmd ->
             when (cmd) {
                 ReaderKeyCommand.NEXT_PAGE, ReaderKeyCommand.SCROLL_DOWN -> latestTurnPage(1)
@@ -1493,7 +1584,10 @@ private fun PaginatedReaderCanvas(
 
     val dragOffsetX = remember { Animatable(0f) }
     var tapViewport by remember { mutableStateOf(PaginatedTapViewport()) }
+    val latestTapViewport by rememberUpdatedState(tapViewport)
 
+    // Unified single pointerInput handling BOTH horizontal page-turn swipes AND unconsumed whitespace taps
+    // without down-event consumption conflicts between separate gesture detectors!
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1503,35 +1597,75 @@ private fun PaginatedReaderCanvas(
                     widthPx = coords.size.width.toFloat(),
                 )
             }
-            .pointerInput(bookContent.book.id, paginated.pages.size, isTwoPageSpread, instantCut, uiState.activeSelection == null) {
-                if (uiState.activeSelection != null) return@pointerInput
-                val swipeThresholdPx = 48.dp.toPx()
-                val flingVelocityPx = 300.dp.toPx()
-                val maxFollowPx = size.width.toFloat().coerceAtLeast(200f) * 0.42f
-                var totalDrag = 0f
-                val velocityTracker = VelocityTracker()
+            .pointerInput(bookContent.book.id, isTwoPageSpread, instantCut) {
+                val swipeThresholdPx = 40.dp.toPx()
+                val flingVelocityPx = 240.dp.toPx()
+                val bezelDeadZonePx = 16.dp.toPx()
+                val touchSlop = viewConfiguration.touchSlop
 
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        totalDrag = 0f
-                        velocityTracker.resetTracking()
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        totalDrag += dragAmount
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        if (!instantCut) {
-                            val clamped = (dragOffsetX.value + dragAmount).coerceIn(-maxFollowPx, maxFollowPx)
-                            scope.launch { dragOffsetX.snapTo(clamped) }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (latestHasActiveSelection) return@awaitEachGesture
+
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    val downPos = down.position
+                    val maxFollowPx = size.width.toFloat().coerceAtLeast(200f) * 0.42f
+                    var isDraggingHorizontally = false
+                    var totalDragX = 0f
+                    var wasConsumedByChild = false
+                    var upPos: Offset? = null
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.changes.size > 1) break
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (!isDraggingHorizontally && !change.isConsumed) {
+                                upPos = change.position
+                            } else if (change.isConsumed) {
+                                wasConsumedByChild = true
+                            }
+                            break
                         }
-                    },
-                    onDragEnd = {
+                        if (change.isConsumed) {
+                            wasConsumedByChild = true
+                            if (!isDraggingHorizontally) break
+                        }
+                        val delta = change.position - change.previousPosition
+                        val totalDelta = change.position - downPos
+                        if (!isDraggingHorizontally) {
+                            if (abs(totalDelta.x) > touchSlop && abs(totalDelta.x) > abs(totalDelta.y) * 1.1f) {
+                                isDraggingHorizontally = true
+                                change.consume()
+                                totalDragX = totalDelta.x
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                if (!instantCut) {
+                                    scope.launch {
+                                        dragOffsetX.snapTo(totalDragX.coerceIn(-maxFollowPx, maxFollowPx))
+                                    }
+                                }
+                            } else if (abs(totalDelta.y) > touchSlop * 1.5f) {
+                                break
+                            }
+                        } else {
+                            change.consume()
+                            totalDragX += delta.x
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (!instantCut) {
+                                val clamped = (dragOffsetX.value + delta.x).coerceIn(-maxFollowPx, maxFollowPx)
+                                scope.launch { dragOffsetX.snapTo(clamped) }
+                            }
+                        }
+                    }
+
+                    if (isDraggingHorizontally) {
                         val vx = velocityTracker.calculateVelocity().x
                         val delta = when {
-                            totalDrag < -swipeThresholdPx || vx < -flingVelocityPx -> 1
-                            totalDrag > swipeThresholdPx || vx > flingVelocityPx -> -1
+                            totalDragX < -swipeThresholdPx || vx < -flingVelocityPx -> 1
+                            totalDragX > swipeThresholdPx || vx > flingVelocityPx -> -1
                             else -> 0
                         }
-                        totalDrag = 0f
                         if (delta != 0) {
                             latestTurnPage(delta)
                         }
@@ -1539,44 +1673,31 @@ private fun PaginatedReaderCanvas(
                             if (instantCut) dragOffsetX.snapTo(0f)
                             else dragOffsetX.animateTo(0f, tween(150))
                         }
-                    },
-                    onDragCancel = {
-                        totalDrag = 0f
-                        scope.launch {
-                            if (instantCut) dragOffsetX.snapTo(0f)
-                            else dragOffsetX.animateTo(0f, tween(140))
-                        }
-                    },
-                )
-            }
-            .pointerInput(tapViewport) {
-                val bezelDeadZonePx = 16.dp.toPx()
-                detectTapGestures { tapOffset ->
-                    onTouchActivity()
-                    // Rule 15 priority: dismiss open chrome/peek/selection BEFORE any edge-tap turn
-                    if (latestHasOpenOverlay) {
-                        viewModel.onMarginOrWhitespaceTapped()
-                        return@detectTapGestures
-                    }
-                    if (latestPageTapMode != PageTapMode.SWIPE_ONLY) {
-                        val totalW = size.width.toFloat()
-                        val zone = evaluatePaginationTapZone(
-                            rootTapX = tapViewport.rootLeftPx + tapOffset.x,
-                            viewportRootLeft = tapViewport.rootLeftPx,
-                            viewportWidthPx = if (tapViewport.widthPx > 0f) tapViewport.widthPx else totalW,
-                            bezelDeadZonePx = bezelDeadZonePx,
-                            allowLeftEdge = true,
-                            allowRightEdge = true,
-                        )
-                        when (zone) {
-                            null -> return@detectTapGestures // Bezel dead zone
-                            -1, 1 -> {
-                                handleEdgeZoneTap(zone)
-                                return@detectTapGestures
+                    } else if (!wasConsumedByChild && upPos != null && (upPos - downPos).getDistance() <= touchSlop) {
+                        onTouchActivity()
+                        // Rule 15 priority: dismiss open chrome/peek/selection BEFORE any edge-tap turn
+                        if (latestHasOpenOverlay) {
+                            viewModel.onMarginOrWhitespaceTapped()
+                        } else if (latestPageTapMode != PageTapMode.SWIPE_ONLY) {
+                            val vp = latestTapViewport
+                            val totalW = size.width.toFloat()
+                            val zone = evaluatePaginationTapZone(
+                                rootTapX = vp.rootLeftPx + upPos.x,
+                                viewportRootLeft = vp.rootLeftPx,
+                                viewportWidthPx = if (vp.widthPx > 0f) vp.widthPx else totalW,
+                                bezelDeadZonePx = bezelDeadZonePx,
+                                allowLeftEdge = true,
+                                allowRightEdge = true,
+                            )
+                            when (zone) {
+                                null -> Unit // Bezel dead zone
+                                -1, 1 -> latestHandleEdgeZoneTap(zone)
+                                else -> viewModel.onMarginOrWhitespaceTapped()
                             }
+                        } else {
+                            viewModel.onMarginOrWhitespaceTapped()
                         }
                     }
-                    viewModel.onMarginOrWhitespaceTapped()
                 }
             }
     ) {
@@ -1606,7 +1727,11 @@ private fun PaginatedReaderCanvas(
                     onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
                     rightLocatorText = null,
                     suppressBookTitleInIdle = leftPage?.showBookHeader == true,
-                    onMeasuredHeightDp = { h -> if (h > 36.dp) measuredHeaderHeightDp = h },
+                    onMeasuredHeightDp = { h ->
+                        if (!chromeActive && uiState.returnPoint == null && h > 36.dp) {
+                            measuredHeaderHeightDp = h
+                        }
+                    },
                     modifier = Modifier.widthIn(max = metrics.maxMeasureDp),
                 )
 
@@ -1632,9 +1757,9 @@ private fun PaginatedReaderCanvas(
                             paginatedViewport = tapViewport,
                             layoutRegistry = layoutRegistry,
                             firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
-                            bookOpeningBlockId = bookOpeningBlockId,
+                            psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
                             onTouchActivity = onTouchActivity,
-                            onTurnPage = ::handleEdgeZoneTap,
+                            onTurnPage = stableEdgeTurnCallback,
                             viewModel = viewModel,
                             modifier = Modifier
                                 .weight(1f)
@@ -1695,7 +1820,9 @@ private fun PaginatedReaderCanvas(
                             onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
                             rightLocatorText = null,
                             suppressBookTitleInIdle = leftPage?.showBookHeader == true,
-                            onMeasuredHeightDp = { h -> if (h > 36.dp) measuredHeaderHeightDp = h },
+                            onMeasuredHeightDp = { h ->
+                                if (!chromeActive && h > 36.dp) measuredHeaderHeightDp = h
+                            },
                         )
                         if (leftPage != null) {
                             PageColumnContent(
@@ -1709,9 +1836,9 @@ private fun PaginatedReaderCanvas(
                                 paginatedViewport = tapViewport,
                                 layoutRegistry = layoutRegistry,
                                 firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
-                                bookOpeningBlockId = bookOpeningBlockId,
+                                psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
                                 onTouchActivity = onTouchActivity,
-                                onTurnPage = ::handleEdgeZoneTap,
+                                onTurnPage = stableEdgeTurnCallback,
                                 viewModel = viewModel,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
@@ -1790,9 +1917,9 @@ private fun PaginatedReaderCanvas(
                                 paginatedViewport = tapViewport,
                                 layoutRegistry = layoutRegistry,
                                 firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
-                                bookOpeningBlockId = bookOpeningBlockId,
+                                psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
                                 onTouchActivity = onTouchActivity,
-                                onTurnPage = ::handleEdgeZoneTap,
+                                onTurnPage = stableEdgeTurnCallback,
                                 viewModel = viewModel,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
@@ -1838,7 +1965,7 @@ private fun PageColumnContent(
     paginatedViewport: PaginatedTapViewport,
     layoutRegistry: ReaderBlockLayoutRegistry,
     firstContentBlockIdsByChapter: Map<Int, Int>,
-    bookOpeningBlockId: Int?,
+    psalmHeadingBlockIdsByChapter: Map<Int, Int>,
     onTouchActivity: () -> Unit,
     onTurnPage: (Int) -> Unit,
     viewModel: ReaderViewModel,
@@ -1879,7 +2006,8 @@ private fun PageColumnContent(
                 narrowPortraitGutters = narrowPortrait,
                 isFirstContentBlockOfChapter = !slice.isContinuationSlice &&
                     firstContentBlockIdsByChapter[slice.block.chapterNumber] == slice.block.id,
-                isBookOpeningBlock = !slice.isContinuationSlice && slice.block.id == bookOpeningBlockId,
+                showPsalmChapterHeading = !slice.isContinuationSlice &&
+                    psalmHeadingBlockIdsByChapter[slice.block.chapterNumber] == slice.block.id,
                 onVerseTapped = { blk, rawOff ->
                     onTouchActivity()
                     viewModel.onVerseTapped(blk, rawOff)

@@ -9,7 +9,6 @@ import com.bsbapp.data.user.BookmarkEntity
 import com.bsbapp.data.user.HighlightEntity
 import com.bsbapp.data.user.NoteEntity
 import com.bsbapp.data.user.ReadingHistoryEntity
-import com.bsbapp.data.user.RibbonEntity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,9 +20,6 @@ import kotlinx.coroutines.launch
 
 sealed interface DeletedArchiveItem {
     val label: String
-    data class Ribbon(val entity: RibbonEntity) : DeletedArchiveItem {
-        override val label: String get() = "ribbon “${entity.name}”"
-    }
     data class Note(val entity: NoteEntity) : DeletedArchiveItem {
         override val label: String get() = "margin note"
     }
@@ -37,7 +33,6 @@ sealed interface DeletedArchiveItem {
 
 data class LibraryUiState(
     val booksById: Map<Int, BookEntity> = emptyMap(),
-    val ribbons: List<RibbonEntity> = emptyList(),
     val highlights: List<HighlightEntity> = emptyList(),
     val notes: List<NoteEntity> = emptyList(),
     val bookmarks: List<BookmarkEntity> = emptyList(),
@@ -59,9 +54,6 @@ class LibraryViewModel(
         viewModelScope.launch {
             val books = bibleRepo.getBooks().associateBy { it.id }
             _uiState.update { it.copy(booksById = books) }
-        }
-        viewModelScope.launch {
-            userRepo.ribbonsFlow.collectLatest { list -> _uiState.update { it.copy(ribbons = list) } }
         }
         viewModelScope.launch {
             userRepo.allHighlightsFlow.collectLatest { list -> _uiState.update { it.copy(highlights = list) } }
@@ -96,30 +88,9 @@ class LibraryViewModel(
         dismissUndo()
         viewModelScope.launch {
             when (item) {
-                is DeletedArchiveItem.Ribbon -> userRepo.restoreRibbon(item.entity)
                 is DeletedArchiveItem.Note -> userRepo.restoreNote(item.entity)
                 is DeletedArchiveItem.Highlight -> userRepo.restoreHighlight(item.entity)
                 is DeletedArchiveItem.Bookmark -> userRepo.restoreBookmark(item.entity)
-            }
-        }
-    }
-
-    fun moveRibbonTo(ribbon: RibbonEntity, bookId: Int, chapter: Int, verse: Int) {
-        viewModelScope.launch { userRepo.moveRibbonTo(ribbon, bookId, chapter, verse) }
-    }
-
-    fun renameRibbon(ribbon: RibbonEntity, newName: String) {
-        viewModelScope.launch { userRepo.renameRibbon(ribbon, newName) }
-    }
-
-    fun addRibbon(name: String, colorKey: String, bookId: Int, chapter: Int, verse: Int) {
-        viewModelScope.launch { userRepo.addRibbon(name, colorKey, bookId, chapter, verse) }
-    }
-
-    fun removeRibbon(ribbon: RibbonEntity) {
-        viewModelScope.launch {
-            if (userRepo.removeRibbon(ribbon.id)) {
-                showUndoFor(DeletedArchiveItem.Ribbon(ribbon))
             }
         }
     }

@@ -108,7 +108,7 @@ data class ReaderSettingsSnapshot(
     val keepScreenAwake: Boolean = true,
     val brightnessOverride: Float = -1f,
     val chapterNumeralStyle: String = ChapterNumeralStyle.MARGIN.name,
-    val pageTapMode: String = PageTapMode.SWIPE_ONLY.name,
+    val pageTapMode: String = PageTapMode.STANDARD.name,
     val pickerCompactGrid: Boolean = false,
     val pickerPickVerseMode: Boolean = false,
     val lastRead: LastReadPosition = LastReadPosition(),
@@ -136,7 +136,7 @@ data class ReaderSettings(
     val keepScreenAwake: Boolean = true,
     val brightnessOverride: Float = -1f,
     val chapterNumeralStyle: ChapterNumeralStyle = ChapterNumeralStyle.MARGIN,
-    val pageTapMode: PageTapMode = PageTapMode.SWIPE_ONLY,
+    val pageTapMode: PageTapMode = PageTapMode.STANDARD,
     val pickerCompactGrid: Boolean = false,
     val pickerPickVerseMode: Boolean = false,
     val lastRead: LastReadPosition = LastReadPosition(),
@@ -239,7 +239,7 @@ class ReaderPreferencesRepository(private val context: Context) {
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: true,
             brightnessOverride = prefs[Keys.BRIGHTNESS_OVERRIDE] ?: -1f,
             chapterNumeralStyle = enumOrDefault(prefs[Keys.CHAPTER_NUMERAL_STYLE], ChapterNumeralStyle.MARGIN),
-            pageTapMode = enumOrDefault(prefs[Keys.PAGE_TAP_MODE], PageTapMode.SWIPE_ONLY),
+            pageTapMode = enumOrDefault(prefs[Keys.PAGE_TAP_MODE], PageTapMode.STANDARD),
             pickerCompactGrid = prefs[Keys.PICKER_COMPACT_GRID] ?: false,
             pickerPickVerseMode = prefs[Keys.PICKER_PICK_VERSE_MODE] ?: false,
             lastRead = LastReadPosition(
@@ -288,7 +288,7 @@ class ReaderPreferencesRepository(private val context: Context) {
             it[Keys.KEEP_SCREEN_AWAKE] = snapshot.keepScreenAwake
             it[Keys.BRIGHTNESS_OVERRIDE] = snapshot.brightnessOverride
             it[Keys.CHAPTER_NUMERAL_STYLE] = enumOrDefault(snapshot.chapterNumeralStyle, ChapterNumeralStyle.MARGIN).name
-            it[Keys.PAGE_TAP_MODE] = enumOrDefault(snapshot.pageTapMode, PageTapMode.SWIPE_ONLY).name
+            it[Keys.PAGE_TAP_MODE] = enumOrDefault(snapshot.pageTapMode, PageTapMode.STANDARD).name
             it[Keys.PICKER_COMPACT_GRID] = snapshot.pickerCompactGrid
             it[Keys.PICKER_PICK_VERSE_MODE] = snapshot.pickerPickVerseMode
             it[Keys.LAST_BOOK_ID] = snapshot.lastRead.bookId

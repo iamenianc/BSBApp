@@ -114,7 +114,7 @@ data class ReaderTypographyMetrics(
     val baselineStepDp: Dp,
     val isLargePrintMode: Boolean,
     val allowJustification: Boolean,
-    val allowDropCaps: Boolean,
+    val allowDropNumerals: Boolean,
     val allowTwoPageSpread: Boolean,
     val maxMeasureDp: Dp,
     val outerHorizontalMarginDp: Dp = 16.dp,
@@ -196,7 +196,7 @@ fun rememberReaderTypographyMetrics(
             baselineStepDp = baselineStepDp,
             isLargePrintMode = isLargePrint,
             allowJustification = allowJustify,
-            allowDropCaps = !isLargePrint,
+            allowDropNumerals = !isLargePrint,
             allowTwoPageSpread = allowSpread,
             maxMeasureDp = targetMeasureDp,
             outerHorizontalMarginDp = outerHorizontalMarginDp,
@@ -347,21 +347,151 @@ fun BookTitleHeaderRaw(
     }
 }
 
+internal const val PSALMS_BOOK_CODE = "PSA"
+internal const val DROP_NUMERAL_WRAP_LINES = 2
+
+enum class ChapterMarkerMode {
+    NONE,
+    MARGIN_NUMERAL,
+    DROP_NUMERAL,
+}
+
 /**
- * Dynamic drop-cap wrap line count (Item #1):
- * - Tight line leading (< 1.35×) or descender initials (`J`, `Q`) use 3 wrapped lines so
- *   body line 3 never collides with glyph tails or cramped drop-cap proportions.
- * - Drop chapter numerals and standard drop caps use 2 wrapped lines.
+ * Returns true for Psalm Book I–V division headers (`ms`, `mr`, and range `d` with `startVerse == null`,
+ * e.g., `"Psalms 1–41"`), which precede the individual `"PSALM X"` heading line.
  */
-fun computeDropCapWrapLines(
-    useDropCap: Boolean,
-    lineHeightMultiplier: Float,
-    initialChar: String?,
-): Int = when {
-    !useDropCap -> 2
-    lineHeightMultiplier < 1.35f -> 3
-    initialChar in setOf("J", "Q") -> 3
-    else -> 2
+internal fun isPsalmBookDivisionBlock(block: BlockEntity): Boolean =
+    block.style == "ms" || block.style == "mr" || (block.style == "d" && block.startVerse == null)
+
+internal fun isPsalmHeadingAfterBookOrDivisionHeader(
+    chapterNumber: Int,
+    previousBlock: BlockEntity?,
+): Boolean = (previousBlock != null && isPsalmBookDivisionBlock(previousBlock)) ||
+    (chapterNumber == 1 && previousBlock == null)
+
+/**
+ * Canonical small-caps heading text introducing each chapter in the Psalms (e.g., `"PSALM 96"`).
+ */
+fun formatPsalmChapterHeadingText(chapterNumber: Int): String = "PSALM $chapterNumber"
+
+/**
+ * Maps each Psalm chapter number to the first visible non-division block that should render
+ * the small-caps `"PSALM X"` heading immediately above it. Returns an empty map for non-Psalms books.
+ */
+fun psalmHeadingBlockIdsByChapter(
+    book: BookEntity,
+    visibleBlocks: List<BlockEntity>,
+): Map<Int, Int> {
+    if (book.code != PSALMS_BOOK_CODE) return emptyMap()
+    val map = HashMap<Int, Int>()
+    for (b in visibleBlocks) {
+        if (b.isParallelRef == 1) continue
+        if (b.style == "b") continue
+        if (isPsalmBookDivisionBlock(b)) continue
+        if (b.text.isBlank()) continue
+        map.putIfAbsent(b.chapterNumber, b.id)
+    }
+    return map
+}
+
+/**
+ * Resolves chapter-numeral presentation for a block:
+ * - Letter drop caps on words are strictly banned everywhere in the app.
+ * - Drop-cap styling is restricted exclusively to chapter numerals in multi-chapter books
+ *   outside the Psalms (`PSA`), suspended in Large-Print mode (`>= 24sp`) and on mid-sentence
+ *   chapter continuations.
+ * - Psalms use a dedicated small-caps heading line (`"PSALM X"`) instead of margin or drop numerals.
+ * - Single-chapter books omit chapter numerals.
+ */
+fun resolveChapterNumeralMode(
+    bookCode: String,
+    chapterCount: Int,
+    continuesFromPrevChapter: Boolean,
+    isFirstContentBlockOfChapter: Boolean,
+    isContinuationSlice: Boolean,
+    charSliceStart: Int,
+    chapterNumeralStyle: ChapterNumeralStyle,
+    allowDropNumerals: Boolean,
+): ChapterMarkerMode {
+    if (bookCode == PSALMS_BOOK_CODE) return ChapterMarkerMode.NONE
+    if (chapterCount <= 1) return ChapterMarkerMode.NONE
+    if (isContinuationSlice || charSliceStart != 0 || !isFirstContentBlockOfChapter) {
+        return ChapterMarkerMode.NONE
+    }
+    return if (
+        chapterNumeralStyle == ChapterNumeralStyle.DROP &&
+        allowDropNumerals &&
+        !continuesFromPrevChapter
+    ) {
+        ChapterMarkerMode.DROP_NUMERAL
+    } else {
+        ChapterMarkerMode.MARGIN_NUMERAL
+    }
+}
+
+/**
+ * Exact baseline-grid height (in dp) of [PsalmChapterHeading]:
+ * - After a Book I–V division header (or at book start): `0.5g + 1.0g + 0.5g = 2.0 * grid`.
+ * - Standard inter-Psalm transition: `1.5g + 1.0g + 0.5g = 3.0 * grid`.
+ */
+internal fun psalmChapterHeadingHeightDp(
+    isAfterBookDivision: Boolean,
+    metrics: ReaderTypographyMetrics,
+): Float {
+    val grid = metrics.baselineStepDp.value
+    val topPad = if (isAfterBookDivision) grid * 0.5f else grid * 1.5f
+    val botPad = grid * 0.5f
+    return topPad + grid + botPad
+}
+
+/**
+ * Quiet small-caps chapter heading line introducing each chapter in the Book of Psalms
+ * (e.g., `"PSALM 96"`), locked to the vertical baseline grid and rendered with true OpenType
+ * small caps (`c2sc`) on Literata / EB Garamond and optically compensated scaled caps on Atkinson.
+ */
+@Composable
+fun PsalmChapterHeading(
+    chapterNumber: Int,
+    isAfterBookDivision: Boolean,
+    settings: ReaderSettings,
+    metrics: ReaderTypographyMetrics,
+    leftGutterW: Dp,
+    rightGutterW: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalBsbPalette.current
+    val fontFamily = BsbFonts.forChoice(settings.fontChoice, opticalSizeSp = settings.fontSizeSp)
+    val supportsSmcp = BsbFonts.supportsSmallCapsFeature(settings.fontChoice)
+    val grid = metrics.baselineStepDp
+    val topPad = if (isAfterBookDivision) grid * 0.5f else grid * 1.5f
+    val botPad = grid * 0.5f
+
+    BasicText(
+        text = formatPsalmChapterHeadingText(chapterNumber),
+        style = TextStyle(
+            fontFamily = fontFamily,
+            fontSize = if (supportsSmcp) settings.fontSizeSp.sp else (settings.fontSizeSp * 0.82f).sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = if (supportsSmcp) 0.14.em else 0.16.em,
+            lineHeight = metrics.lineHeightSp.sp,
+            lineBreak = LineBreak.Heading,
+            color = palette.accent,
+            fontFeatureSettings = if (supportsSmcp) {
+                BsbFonts.smallCapsFromCapsFeatureSettings(settings.fontChoice)
+            } else {
+                BsbFonts.liningNumeralFeatureSettings(settings.fontChoice)
+            },
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = leftGutterW, end = rightGutterW, top = topPad, bottom = botPad)
+            .semantics {
+                heading()
+                contentDescription = "Psalm $chapterNumber"
+            },
+    )
 }
 
 private data class LineAlignedMarginCue(
@@ -373,29 +503,9 @@ private data class LineAlignedMarginCue(
     val hasNote: Boolean,
 )
 
-private data class DropCapLead(
-    val openingQuote: String,
-    val initialChar: String,
-    val consumedLength: Int,
-)
-
-private val LEADING_QUOTES = setOf('“', '‘', '"', '\'')
-
-private fun extractDropCapLead(text: String): DropCapLead? {
-    if (text.isEmpty()) return null
-    val c0 = text[0]
-    if (c0.isLetter()) {
-        return DropCapLead(openingQuote = "", initialChar = c0.uppercase(), consumedLength = 1)
-    }
-    if (c0 in LEADING_QUOTES && text.length >= 2 && text[1].isLetter()) {
-        return DropCapLead(openingQuote = c0.toString(), initialChar = text[1].uppercase(), consumedLength = 2)
-    }
-    return null
-}
-
 /**
  * Unified geometry facade supporting BOTH standard full-width blocks AND two-part
- * wrap-around Drop Cap / Chapter Numeral blocks so hit-testing, left-gutter highlight bars,
+ * wrap-around Drop Chapter Numeral blocks so hit-testing, left-gutter highlight bars,
  * right-gutter typographic sigla, and on-canvas selection handles align to exact pixel lines!
  */
 internal data class BlockTextGeometry(
@@ -587,7 +697,8 @@ class ReaderBlockLayoutRegistry {
 
 /**
  * Renders a single USX paragraph block (or mid-paragraph paginated slice) with:
- * - True wrap-around Drop Caps (including leading quotation marks) & Chapter Numerals (Polish #1)
+ * - Quiet margin numerals or wrap-around numeric Drop Chapter Numerals (never letter drop caps),
+ *   and small-caps `"PSALM X"` chapter heading lines in the Book of Psalms
  * - Typographic right-margin sigla († / ‡ / note nib), rounded left highlight bars,
  *   and quiet full-height editorial inline margin notes (Polish #2)
  * - Harmonized poetic indents, LineBreak.Heading/Balanced, and paired Psalm 119 א · ALEPH lockup (Polish #3)
@@ -608,7 +719,7 @@ fun ScriptureParagraphBlock(
     arrivalHighlightVerse: Pair<Int, Int>?,
     narrowPortraitGutters: Boolean,
     isFirstContentBlockOfChapter: Boolean,
-    isBookOpeningBlock: Boolean,
+    showPsalmChapterHeading: Boolean = false,
     onVerseTapped: (BlockEntity, Int) -> Unit,
     onWordLongPressed: (BlockEntity, Int) -> Unit,
     onDragSelectRange: (BlockEntity, Int, Int) -> Unit,
@@ -641,6 +752,9 @@ fun ScriptureParagraphBlock(
     val gutterScale = density.fontScale.coerceIn(1f, 1.45f)
     val leftGutterW = (if (narrowPortraitGutters) 20f else 26f).let { (it * gutterScale).dp }
     val rightGutterW = if (narrowPortraitGutters) 20.dp else 24.dp
+    val isPsalmBook = bookContent.book.code == PSALMS_BOOK_CODE
+    val activePsalmHeading = showPsalmChapterHeading && isPsalmBook && !isContinuationSlice && charSliceStart == 0
+    val isAfterPsalmBookDiv = isPsalmHeadingAfterBookOrDivisionHeader(block.chapterNumber, previousBlock)
 
     if (block.isParallelRef == 1) return
 
@@ -658,26 +772,38 @@ fun ScriptureParagraphBlock(
             )
             return
         }
-        val topPad = if (block.style == "s1") grid else halfGrid
+        val topPad = if (activePsalmHeading) 0.dp else if (block.style == "s1") grid else halfGrid
         val botPad = halfGrid
-        BasicText(
-            text = block.text,
-            style = TextStyle(
-                fontFamily = fontFamily,
-                fontSize = if (block.style == "s1") (settings.fontSizeSp * 0.96f).sp else (settings.fontSizeSp * 0.88f).sp,
-                fontWeight = if (block.style == "s1") FontWeight.SemiBold else FontWeight.Medium,
-                fontStyle = if (block.style == "s2") FontStyle.Italic else FontStyle.Normal,
-                lineHeight = metrics.lineHeightSp.sp,
-                lineBreak = LineBreak.Heading,
-                color = palette.inkSecondary,
-                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
-            ),
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(start = leftGutterW, end = rightGutterW, top = topPad, bottom = botPad)
-                .semantics { heading() },
-        )
+        Column(modifier = modifier.fillMaxWidth()) {
+            if (activePsalmHeading) {
+                PsalmChapterHeading(
+                    chapterNumber = block.chapterNumber,
+                    isAfterBookDivision = isAfterPsalmBookDiv,
+                    settings = settings,
+                    metrics = metrics,
+                    leftGutterW = leftGutterW,
+                    rightGutterW = rightGutterW,
+                )
+            }
+            BasicText(
+                text = block.text,
+                style = TextStyle(
+                    fontFamily = fontFamily,
+                    fontSize = if (block.style == "s1") (settings.fontSizeSp * 0.96f).sp else (settings.fontSizeSp * 0.88f).sp,
+                    fontWeight = if (block.style == "s1") FontWeight.SemiBold else FontWeight.Medium,
+                    fontStyle = if (block.style == "s2") FontStyle.Italic else FontStyle.Normal,
+                    lineHeight = metrics.lineHeightSp.sp,
+                    lineBreak = LineBreak.Heading,
+                    color = palette.inkSecondary,
+                    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = leftGutterW, end = rightGutterW, top = topPad, bottom = botPad)
+                    .semantics { heading() },
+            )
+        }
         return
     }
 
@@ -737,53 +863,65 @@ fun ScriptureParagraphBlock(
             null
         }
         val qaMinH = if (!metrics.isLargePrintMode) grid * 2f else 0.dp
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .then(if (qaMinH > 0.dp) Modifier.defaultMinSize(minHeight = qaMinH) else Modifier)
-                .padding(start = leftGutterW, end = rightGutterW, top = halfGrid, bottom = halfGrid)
-                .semantics {
-                    heading()
-                    contentDescription = if (pairedLatin != null) "${block.text} $pairedLatin" else block.text
-                },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(18.dp).height(0.75.dp).background(palette.hairline))
-            Spacer(Modifier.width(10.dp))
-            BasicText(
-                text = block.text.trim(),
-                style = TextStyle(
-                    fontFamily = if (isHebrew) BsbFonts.frankRuhlHebrew else fontFamily,
-                    fontSize = if (isHebrew) (settings.fontSizeSp * 1.42f).sp else (settings.fontSizeSp * 0.80f).sp,
-                    letterSpacing = if (isHebrew) 0.em else 0.20.em,
-                    color = if (isHebrew) palette.accent else palette.inkSecondary,
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                ),
-            )
-            if (pairedLatin != null) {
-                BasicText(
-                    text = "  ·  ",
-                    style = TextStyle(
-                        fontFamily = fontFamily,
-                        fontSize = (settings.fontSizeSp * 0.82f).sp,
-                        color = palette.inkMuted,
-                    ),
+        Column(modifier = modifier.fillMaxWidth()) {
+            if (activePsalmHeading) {
+                PsalmChapterHeading(
+                    chapterNumber = block.chapterNumber,
+                    isAfterBookDivision = isAfterPsalmBookDiv,
+                    settings = settings,
+                    metrics = metrics,
+                    leftGutterW = leftGutterW,
+                    rightGutterW = rightGutterW,
                 )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (qaMinH > 0.dp) Modifier.defaultMinSize(minHeight = qaMinH) else Modifier)
+                    .padding(start = leftGutterW, end = rightGutterW, top = halfGrid, bottom = halfGrid)
+                    .semantics {
+                        heading()
+                        contentDescription = if (pairedLatin != null) "${block.text} $pairedLatin" else block.text
+                    },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(18.dp).height(0.75.dp).background(palette.hairline))
+                Spacer(Modifier.width(10.dp))
                 BasicText(
-                    text = pairedLatin.uppercase(),
+                    text = block.text.trim(),
                     style = TextStyle(
-                        fontFamily = fontFamily,
-                        fontSize = (settings.fontSizeSp * 0.78f).sp,
-                        letterSpacing = 0.22.em,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.inkSecondary,
+                        fontFamily = if (isHebrew) BsbFonts.frankRuhlHebrew else fontFamily,
+                        fontSize = if (isHebrew) (settings.fontSizeSp * 1.42f).sp else (settings.fontSizeSp * 0.80f).sp,
+                        letterSpacing = if (isHebrew) 0.em else 0.20.em,
+                        color = if (isHebrew) palette.accent else palette.inkSecondary,
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
                     ),
                 )
+                if (pairedLatin != null) {
+                    BasicText(
+                        text = "  ·  ",
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = (settings.fontSizeSp * 0.82f).sp,
+                            color = palette.inkMuted,
+                        ),
+                    )
+                    BasicText(
+                        text = pairedLatin.uppercase(),
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = (settings.fontSizeSp * 0.78f).sp,
+                            letterSpacing = 0.22.em,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkSecondary,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.width(18.dp).height(0.75.dp).background(palette.hairline))
             }
-            Spacer(Modifier.width(10.dp))
-            Box(Modifier.width(18.dp).height(0.75.dp).background(palette.hairline))
         }
         return
     }
@@ -800,30 +938,19 @@ fun ScriptureParagraphBlock(
         notes.filter { it.chapterNumber == block.chapterNumber && it.startVerse in sv..ev }
     }
 
-    val isPsalmBook = bookContent.book.code == "PSA"
-    val dropCapLead = if (!isContinuationSlice && charSliceStart == 0) extractDropCapLead(block.text) else null
-    val eligibleForDropCap = dropCapLead != null &&
-        metrics.allowDropCaps &&
-        block.style in setOf("p", "q1", "pmo", "nb") &&
-        block.continuesFromPrevChapter == 0 &&
-        (isBookOpeningBlock || (isPsalmBook && isFirstContentBlockOfChapter && block.startVerse == 1))
+    val chapterMarkerMode = resolveChapterNumeralMode(
+        bookCode = bookContent.book.code,
+        chapterCount = bookContent.book.chapterCount,
+        continuesFromPrevChapter = block.continuesFromPrevChapter != 0,
+        isFirstContentBlockOfChapter = isFirstContentBlockOfChapter,
+        isContinuationSlice = isContinuationSlice,
+        charSliceStart = charSliceStart,
+        chapterNumeralStyle = settings.chapterNumeralStyle,
+        allowDropNumerals = metrics.allowDropNumerals,
+    )
+    val showChapterDropNumeral = chapterMarkerMode == ChapterMarkerMode.DROP_NUMERAL
+    val showMarginChapterNumeral = chapterMarkerMode == ChapterMarkerMode.MARGIN_NUMERAL
 
-    val activeDropCap = if (eligibleForDropCap) dropCapLead else null
-    val useDropCap = activeDropCap != null
-    val wantsChapterNumeral = !isContinuationSlice &&
-        charSliceStart == 0 &&
-        isFirstContentBlockOfChapter &&
-        !useDropCap &&
-        (block.chapterNumber > 1 || (isBookOpeningBlock && !eligibleForDropCap))
-    // Chapters 2+ default to classic left-margin rubric numerals; opt-in 2-line drop numerals
-    // are disabled on mid-sentence continuations and in Large Print mode.
-    val showChapterDropNumeral = wantsChapterNumeral &&
-        settings.chapterNumeralStyle == ChapterNumeralStyle.DROP &&
-        !metrics.isLargePrintMode &&
-        block.continuesFromPrevChapter == 0
-    val showMarginChapterNumeral = wantsChapterNumeral && !showChapterDropNumeral
-
-    val omitLeadingChars = activeDropCap?.consumedLength ?: 0
     val selectionForBlock = activeSelection?.takeIf { it.chapterNumber == block.chapterNumber }
     val arrivalForBlock = arrivalHighlightVerse?.takeIf { it.first == block.chapterNumber }
 
@@ -838,8 +965,6 @@ fun ScriptureParagraphBlock(
         settings.showVerseNumbers,
         selectionForBlock,
         arrivalForBlock,
-        omitLeadingChars,
-        useDropCap,
     ) {
         ScriptureAnnotatedBuilder.buildBlockText(
             block = block,
@@ -853,11 +978,9 @@ fun ScriptureParagraphBlock(
             showVerseNumbers = settings.showVerseNumbers,
             activeSelection = selectionForBlock,
             arrivalHighlightVerse = arrivalForBlock,
-            omitLeadingChars = omitLeadingChars,
             sliceStart = charSliceStart,
             sliceEnd = charSliceEnd,
             segmentWordOffset = { bookContent.wordOffsetForSegment(it) },
-            leadInSmallCaps = useDropCap,
         )
     }
 
@@ -876,7 +999,6 @@ fun ScriptureParagraphBlock(
     val shouldFirstLineIndent = !isContinuationSlice &&
         block.style == "p" &&
         prevWasProse &&
-        !useDropCap &&
         !showChapterDropNumeral &&
         !isFirstContentBlockOfChapter &&
         block.continuesFromPrevChapter == 0
@@ -1005,7 +1127,8 @@ fun ScriptureParagraphBlock(
 
     val topPadding = when {
         isContinuationSlice -> 0.dp
-        isFirstContentBlockOfChapter && block.chapterNumber > 1 && block.continuesFromPrevChapter == 0 -> grid
+        activePsalmHeading -> 0.dp
+        !isPsalmBook && isFirstContentBlockOfChapter && block.chapterNumber > 1 && block.continuesFromPrevChapter == 0 -> grid
         block.style == "d" -> halfGrid
         block.style == "pc" -> halfGrid
         isPoetryOrList && prevWasProse -> halfGrid
@@ -1027,8 +1150,8 @@ fun ScriptureParagraphBlock(
         "li2" -> (fs * 1.00f).dp
         else -> 0.dp
     }
-    // Strip extraStartIndent on drop-cap / drop-numeral openings so ink aligns flush with left prose margin!
-    val extraStartIndent = if (useDropCap || showChapterDropNumeral) 0.dp else rawExtraStartIndent
+    // Strip extraStartIndent on drop-numeral openings so ink aligns flush with left prose margin!
+    val extraStartIndent = if (showChapterDropNumeral) 0.dp else rawExtraStartIndent
 
     val hasAnyMarginCue = blockFootnotes.isNotEmpty() || blockCrossRefs.isNotEmpty()
     var textGeometry by remember(block.id, charSliceStart, charSliceEnd, builtText.annotated) {
@@ -1111,6 +1234,16 @@ fun ScriptureParagraphBlock(
             .fillMaxWidth()
             .padding(top = topPadding, bottom = bottomPadding)
     ) {
+        if (activePsalmHeading) {
+            PsalmChapterHeading(
+                chapterNumber = block.chapterNumber,
+                isAfterBookDivision = isAfterPsalmBookDiv,
+                settings = settings,
+                metrics = metrics,
+                leftGutterW = leftGutterW,
+                rightGutterW = rightGutterW,
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1385,11 +1518,9 @@ fun ScriptureParagraphBlock(
                         }
                     }
             ) {
-                if (useDropCap || showChapterDropNumeral) {
-                    WrapAroundLeadParagraph(
+                if (showChapterDropNumeral) {
+                    WrapAroundDropNumeralParagraph(
                         builtText = builtText,
-                        activeDropCap = activeDropCap,
-                        showChapterDropNumeral = showChapterDropNumeral,
                         chapterNumber = block.chapterNumber,
                         textStyle = textStyle,
                         fontChoice = settings.fontChoice,
@@ -1457,10 +1588,8 @@ fun ScriptureParagraphBlock(
 }
 
 @Composable
-private fun WrapAroundLeadParagraph(
+private fun WrapAroundDropNumeralParagraph(
     builtText: BuiltBlockText,
-    activeDropCap: DropCapLead?,
-    showChapterDropNumeral: Boolean,
     chapterNumber: Int,
     textStyle: TextStyle,
     fontChoice: FontChoice,
@@ -1473,9 +1602,8 @@ private fun WrapAroundLeadParagraph(
     val density = LocalDensity.current
     val fontFamilyResolver = LocalFontFamilyResolver.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 8)
-    val useDropCap = activeDropCap != null
-    val leadText = activeDropCap?.initialChar ?: chapterNumber.toString()
-    val openingQuote = activeDropCap?.openingQuote.orEmpty()
+    val numeralText = chapterNumber.toString()
+    val liningFeatures = BsbFonts.liningNumeralFeatureSettings(fontChoice)
     val displayFontFamily = BsbFonts.forChoice(fontChoice, opticalSizeSp = 42f)
     val bodyFontFamily = BsbFonts.forChoice(fontChoice, opticalSizeSp = fontSizeSp)
 
@@ -1484,14 +1612,13 @@ private fun WrapAroundLeadParagraph(
         fontFamilyResolver.resolve(bodyFontFamily, FontWeight.Normal, FontStyle.Normal).value as? Typeface
             ?: Typeface.SERIF
     }
-    val leadWeight = if (useDropCap) FontWeight.Normal else FontWeight.SemiBold
-    val leadTypeface = remember(displayFontFamily, leadWeight, fontFamilyResolver) {
-        fontFamilyResolver.resolve(displayFontFamily, leadWeight, FontStyle.Normal).value as? Typeface
+    val leadTypeface = remember(displayFontFamily, fontFamilyResolver) {
+        fontFamilyResolver.resolve(displayFontFamily, FontWeight.SemiBold, FontStyle.Normal).value as? Typeface
             ?: Typeface.SERIF
     }
 
     val bodyFontSizePx = with(density) { fontSizeSp.sp.toPx() }
-    val unitMetrics = remember(bodyTypeface, leadTypeface, leadText, bodyFontSizePx) {
+    val unitMetrics = remember(bodyTypeface, leadTypeface, numeralText, liningFeatures, bodyFontSizePx) {
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = bodyTypeface
             textSize = bodyFontSizePx
@@ -1504,9 +1631,10 @@ private fun WrapAroundLeadParagraph(
         val leadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = leadTypeface
             textSize = probeSize
+            fontFeatureSettings = liningFeatures
         }
         val lRect = Rect()
-        leadPaint.getTextBounds(leadText, 0, leadText.length, lRect)
+        leadPaint.getTextBounds(numeralText, 0, numeralText.length, lRect)
         val unitTop = (-lRect.top / probeSize).coerceAtLeast(0.65f)
         val unitBottom = (lRect.bottom / probeSize).coerceAtLeast(0f)
         val unitLeft = lRect.left / probeSize
@@ -1525,18 +1653,14 @@ private fun WrapAroundLeadParagraph(
     val unitInkLeft = unitMetrics[3]
     val unitInkRight = unitMetrics[4]
 
-    val wrapLines = computeDropCapWrapLines(
-        useDropCap = useDropCap,
-        lineHeightMultiplier = lineHeightMultiplier,
-        initialChar = activeDropCap?.initialChar,
-    )
+    val wrapLines = DROP_NUMERAL_WRAP_LINES
 
     // IntrinsicSize.Min-safe width tracking: exact frame-1 estimate refined via onSizeChanged
     val initialWidthPx = with(density) { estimatedColumnWidthDp.toPx().roundToInt().coerceAtLeast(120) }
     var measuredWidthPx by remember(estimatedColumnWidthDp) { mutableIntStateOf(0) }
     val maxWidthPx = (if (measuredWidthPx > 0) measuredWidthPx else initialWidthPx).coerceAtLeast(120)
 
-    // Probe baseline spacing using a quick single-paragraph layout at body lineHeight
+    // Probe baseline spacing using body lineHeight
     val lineStepPx = with(density) { (fontSizeSp * lineHeightMultiplier).sp.toPx() }
     val approxTargetSpanPx = (wrapLines - 1) * lineStepPx + bodyCapHPx
     val effectiveUnitSpan = if (unitInkBottom > 0.04f) {
@@ -1544,13 +1668,12 @@ private fun WrapAroundLeadParagraph(
     } else {
         unitInkTop
     }
-    val initialDropCapPx = (approxTargetSpanPx / effectiveUnitSpan)
+    val initialDropNumeralPx = (approxTargetSpanPx / effectiveUnitSpan)
         .coerceIn(bodyFontSizePx * 1.45f, bodyFontSizePx * 4.2f)
-    val inkWidthPx = ((unitInkRight - unitInkLeft) * initialDropCapPx)
+    val inkWidthPx = ((unitInkRight - unitInkLeft) * initialDropNumeralPx)
         .coerceAtMost(maxWidthPx * 0.42f)
 
-    // Tight kerning on line 1 (e.g. S + imon) vs comfortable clearance on lines 2..wrapLines
-    val line1GapPx = if (useDropCap) bodyFontSizePx * 0.11f else bodyFontSizePx * 0.30f
+    val line1GapPx = bodyFontSizePx * 0.30f
     val restGapPx = bodyFontSizePx * 0.34f
     val line1IndentPx = (inkWidthPx + line1GapPx).coerceAtMost(maxWidthPx * 0.45f)
     val restIndentPx = (inkWidthPx + restGapPx).coerceAtMost(maxWidthPx * 0.48f)
@@ -1579,19 +1702,19 @@ private fun WrapAroundLeadParagraph(
         b0 + (wrapLines - 1) * lineStepPx
     }
     val exactTargetSpanPx = (bLast - b0) + bodyCapHPx
-    val dropCapFontSizePx = (exactTargetSpanPx / effectiveUnitSpan)
+    val dropNumeralFontSizePx = (exactTargetSpanPx / effectiveUnitSpan)
         .coerceIn(bodyFontSizePx * 1.45f, bodyFontSizePx * 4.2f)
     val leadBaselineY = if (unitInkBottom > 0.04f) {
-        (b0 - bodyCapHPx) + unitInkTop * dropCapFontSizePx
+        (b0 - bodyCapHPx) + unitInkTop * dropNumeralFontSizePx
     } else {
         bLast
     }
-    val leadDrawX = -(unitInkLeft * dropCapFontSizePx)
+    val leadDrawX = -(unitInkLeft * dropNumeralFontSizePx)
 
     val topClipHeightPx = if (hasWrappedTail) {
         topLayout.getLineBottom(wrapLines - 1)
     } else {
-        maxOf(topLayout.size.height.toFloat(), leadBaselineY + unitInkBottom * dropCapFontSizePx + 2f)
+        maxOf(topLayout.size.height.toFloat(), leadBaselineY + unitInkBottom * dropNumeralFontSizePx + 2f)
     }
     val topClipHeightDp = with(density) { topClipHeightPx.toDp() }
 
@@ -1631,7 +1754,6 @@ private fun WrapAroundLeadParagraph(
     }
 
     val accentArgb = palette.accent.toArgb()
-    val quoteArgb = palette.accent.copy(alpha = 0.80f).toArgb()
 
     Column(
         modifier = Modifier
@@ -1647,35 +1769,19 @@ private fun WrapAroundLeadParagraph(
                 .fillMaxWidth()
                 .height(topClipHeightDp)
                 .semantics {
-                    if (showChapterDropNumeral) {
-                        heading()
-                        contentDescription = "Chapter $chapterNumber"
-                    }
+                    heading()
+                    contentDescription = "Chapter $chapterNumber"
                 }
                 .clipToBounds()
         ) {
             drawIntoCanvas { canvas ->
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                     typeface = leadTypeface
-                    textSize = dropCapFontSizePx
+                    textSize = dropNumeralFontSizePx
                     color = accentArgb
+                    fontFeatureSettings = liningFeatures
                 }
-                canvas.nativeCanvas.drawText(leadText, leadDrawX, leadBaselineY, paint)
-
-                if (openingQuote.isNotEmpty()) {
-                    val qPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                        typeface = bodyTypeface
-                        textSize = bodyFontSizePx * 1.15f
-                        color = quoteArgb
-                    }
-                    val qW = qPaint.measureText(openingQuote)
-                    canvas.nativeCanvas.drawText(
-                        openingQuote,
-                        leadDrawX - qW - 1.5.dp.toPx(),
-                        b0,
-                        qPaint,
-                    )
-                }
+                canvas.nativeCanvas.drawText(numeralText, leadDrawX, leadBaselineY, paint)
             }
             drawText(textLayoutResult = topLayout, topLeft = Offset.Zero)
         }

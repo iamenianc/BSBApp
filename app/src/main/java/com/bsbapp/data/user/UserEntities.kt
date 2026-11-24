@@ -8,29 +8,6 @@ import com.bsbapp.data.bible.VerseId
 import kotlinx.serialization.Serializable
 
 /**
- * Physical-book style reading ribbon keyed by canonical BBCCCVVV verseId (Rule 13).
- */
-@Serializable
-@Entity(tableName = "ribbons")
-data class RibbonEntity(
-    @PrimaryKey(autoGenerate = true)
-    val id: Long = 0,
-    val name: String,
-    @ColumnInfo(name = "color_key")
-    val colorKey: String,
-    @ColumnInfo(name = "verse_id")
-    val verseId: Int, // BBCCCVVV
-    @ColumnInfo(name = "block_id")
-    val blockId: Int = 0,
-    @ColumnInfo(name = "updated_at")
-    val updatedAt: Long,
-) {
-    val bookId: Int get() = VerseId.bookId(verseId)
-    val chapterNumber: Int get() = VerseId.chapter(verseId)
-    val verseNumber: Int get() = VerseId.verse(verseId)
-}
-
-/**
  * Update-safe archival highlight keyed by BBCCCVVV verseId/endVerseId and
  * verse-relative word coordinates + quote context for fuzzy re-anchoring (Rule 17).
  */

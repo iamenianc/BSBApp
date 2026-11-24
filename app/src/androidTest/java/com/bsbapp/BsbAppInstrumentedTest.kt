@@ -73,7 +73,6 @@ class BsbAppInstrumentedTest {
         val userRepo = UserDataRepository(userDb.userDao())
         val prefsRepo = com.bsbapp.data.prefs.ReaderPreferencesRepository(context)
 
-        userRepo.ensureDefaultRibbons()
         prefsRepo.updateFontChoice(com.bsbapp.data.prefs.FontChoice.EB_GARAMOND)
         prefsRepo.updateFontSize(20f)
         prefsRepo.updateVolumeKeyPageTurn(true)

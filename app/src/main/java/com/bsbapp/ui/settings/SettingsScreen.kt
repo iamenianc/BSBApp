@@ -634,7 +634,7 @@ fun SettingsScreen(
             // 5. Local Backup & Portability (Rule 21)
             SettingsSection("LOCAL BACKUP & PORTABILITY", fontFamily) {
                 BasicText(
-                    text = "Your ribbons, highlights, margin notes, and bookmarks stay 100% offline on this device. Export a lossless JSON archive to migrate intact across devices, or Markdown for human-readable study notes.",
+                    text = "Your highlights, margin notes, and bookmarks stay 100% offline on this device. Export a lossless JSON archive to migrate intact across devices, or Markdown for human-readable study notes.",
                     style = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, lineHeight = 19.sp, color = palette.inkSecondary),
                 )
                 Spacer(Modifier.height(10.dp))

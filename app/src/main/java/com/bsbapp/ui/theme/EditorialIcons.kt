@@ -1,7 +1,6 @@
 package com.bsbapp.ui.theme
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -61,40 +60,6 @@ object EditorialIcons {
                 arcTo(7f, 7f, 0f, true, true, 10.49f, 3.5f)
                 moveTo(15.8f, 15.8f)
                 lineTo(20.5f, 20.5f)
-            }
-        }
-    }
-
-    val Ribbon: ImageVector by lazy {
-        icon("Ribbon") {
-            path(
-                stroke = strokeColor,
-                strokeLineWidth = 1.6f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(6.5f, 3.5f)
-                horizontalLineTo(17.5f)
-                verticalLineTo(20.5f)
-                lineTo(12f, 16.5f)
-                lineTo(6.5f, 20.5f)
-                close()
-            }
-        }
-    }
-
-    val RibbonFilled: ImageVector by lazy {
-        icon("RibbonFilled") {
-            path(
-                fill = strokeColor,
-                pathFillType = PathFillType.NonZero,
-            ) {
-                moveTo(6.5f, 3.5f)
-                horizontalLineTo(17.5f)
-                verticalLineTo(20.5f)
-                lineTo(12f, 16.5f)
-                lineTo(6.5f, 20.5f)
-                close()
             }
         }
     }
@@ -486,7 +451,7 @@ object EditorialIcons {
         }
     }
 
-    /** Distinct folded-corner bookmark tag (visually separate from reading Ribbon). */
+    /** Archival bookmark icon. */
     val Bookmark: ImageVector by lazy {
         icon("Bookmark") {
             path(

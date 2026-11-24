@@ -33,21 +33,17 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -72,9 +68,6 @@ import java.util.Locale
 @Composable
 fun LibraryScreen(
     initialTab: Int,
-    currentBookId: Int,
-    currentChapter: Int,
-    currentVerse: Int,
     fontChoice: FontChoice,
     onJumpToPassage: (bookId: Int, chapter: Int, verse: Int) -> Unit,
     onClose: () -> Unit,
@@ -85,8 +78,8 @@ fun LibraryScreen(
     val fontFamily = BsbFonts.forChoice(fontChoice)
     val instantCut = LocalInstantCutMotion.current
     val scope = rememberCoroutineScope()
-    var activeTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
-    val pagerState = rememberPagerState(initialPage = activeTab, pageCount = { 4 })
+    var activeTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    val pagerState = rememberPagerState(initialPage = activeTab, pageCount = { 3 })
 
     LaunchedEffect(pagerState.currentPage) {
         if (activeTab != pagerState.currentPage) {
@@ -94,7 +87,7 @@ fun LibraryScreen(
         }
     }
 
-    val tabs = listOf("Ribbons", "Notes", "Highlights", "Saved")
+    val tabs = listOf("Notes", "Highlights", "Saved")
 
     Box(
         modifier = Modifier
@@ -122,7 +115,7 @@ fun LibraryScreen(
                 }
                 Spacer(Modifier.width(4.dp))
                 BasicText(
-                    text = "Ribbons & Archive",
+                    text = "Study Archive",
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(fontFamily = fontFamily, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = palette.ink),
@@ -185,8 +178,6 @@ fun LibraryScreen(
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
 
-            val curBookName = state.booksById[currentBookId]?.shortName ?: ""
-
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -194,179 +185,13 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .align(Alignment.CenterHorizontally)
             ) {
-                // Item 3: Horizontal swipe gestures between Ribbons, Notes, Highlights, and Saved tabs
+                // Horizontal swipe gestures between Notes, Highlights, and Saved tabs
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
                 when (page) {
                     0 -> {
-                        // Two-line editorial Ribbon cards with distinct action pills (Polish #11)
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 72.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            item {
-                                BasicText(
-                                    text = "Track parallel reading tracks like physical book ribbons. Tap any ribbon to open its place, or move it to your current line ($curBookName $currentChapter:$currentVerse).",
-                                    style = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, lineHeight = 19.sp, color = palette.inkSecondary),
-                                )
-                            }
-                            items(state.ribbons, key = { it.id }) { ribbon ->
-                                val bName = state.booksById[ribbon.bookId]?.name ?: "Book ${ribbon.bookId}"
-                                val rColor = palette.ribbonColor(ribbon.colorKey)
-                                var editingName by remember(ribbon.id) { mutableStateOf<String?>(null) }
-
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(palette.surfaceSubtle)
-                                        .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            if (editingName == null) {
-                                                onJumpToPassage(ribbon.bookId, ribbon.chapterNumber, ribbon.verseNumber)
-                                            }
-                                        }
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    // Line 1: Color accent bar + Ribbon title + coordinate & relative time
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .width(4.dp)
-                                                .height(38.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(rColor)
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            BasicText(
-                                                text = ribbon.name,
-                                                style = TextStyle(fontFamily = fontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink),
-                                            )
-                                            Spacer(Modifier.height(2.dp))
-                                            BasicText(
-                                                text = "$bName ${ribbon.chapterNumber}:${ribbon.verseNumber}  ·  ${formatRelativeTime(ribbon.updatedAt)}",
-                                                style = TextStyle(fontFamily = fontFamily, fontSize = 12.5.sp, color = palette.inkSecondary),
-                                            )
-                                        }
-                                    }
-
-                                    // Line 2: Clean action pills (no cramped horizontal overload)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            RibbonActionPill(
-                                                label = "Move here",
-                                                isAccent = true,
-                                                fontFamily = fontFamily,
-                                                onClick = { viewModel.moveRibbonTo(ribbon, currentBookId, currentChapter, currentVerse) },
-                                            )
-                                            RibbonActionPill(
-                                                label = if (editingName != null) "Cancel" else "Rename",
-                                                isAccent = false,
-                                                fontFamily = fontFamily,
-                                                onClick = { editingName = if (editingName == null) ribbon.name else null },
-                                            )
-                                        }
-                                        if (state.ribbons.size > 2) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                                    .clickable { viewModel.removeRibbon(ribbon) },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = EditorialIcons.Trash,
-                                                    contentDescription = "Remove ribbon",
-                                                    tint = palette.inkMuted,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    if (editingName != null) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(palette.paper)
-                                                    .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                            ) {
-                                                BasicTextField(
-                                                    value = editingName!!,
-                                                    onValueChange = { editingName = it },
-                                                    singleLine = true,
-                                                    textStyle = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.ink),
-                                                    cursorBrush = SolidColor(palette.accent),
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                            RibbonActionPill(
-                                                label = "Save",
-                                                isAccent = true,
-                                                fontFamily = fontFamily,
-                                                onClick = {
-                                                    viewModel.renameRibbon(ribbon, editingName!!)
-                                                    editingName = null
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (state.ribbons.size < 4) {
-                                item {
-                                    val nextColors = listOf("CRIMSON", "INDIGO", "OLIVE", "OCHRE")
-                                    val usedColors = state.ribbons.map { it.colorKey }.toSet()
-                                    val pickColor = nextColors.firstOrNull { it !in usedColors } ?: "OCHRE"
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 48.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
-                                            .clickable {
-                                                viewModel.addRibbon(
-                                                    name = "Study Ribbon",
-                                                    colorKey = pickColor,
-                                                    bookId = currentBookId,
-                                                    chapter = currentChapter,
-                                                    verse = currentVerse,
-                                                )
-                                            }
-                                            .padding(14.dp),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(EditorialIcons.Plus, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        BasicText(
-                                            text = "Add reading ribbon at $curBookName $currentChapter:$currentVerse",
-                                            style = TextStyle(fontFamily = fontFamily, fontSize = 13.5.sp, color = palette.accent),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    1 -> {
                         if (state.notes.isEmpty()) {
                             EmptyArchiveNotice("No margin notes yet. Long-press any word while reading to anchor a note.", fontFamily)
                         } else {
@@ -436,7 +261,7 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    2 -> {
+                    1 -> {
                         if (state.highlights.isEmpty()) {
                             EmptyArchiveNotice("No highlights yet. Long-press any verse word while reading to mark it with archival pen or wash.", fontFamily)
                         } else {
@@ -651,36 +476,6 @@ fun LibraryScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun RibbonActionPill(
-    label: String,
-    isAccent: Boolean,
-    fontFamily: FontFamily,
-    onClick: () -> Unit,
-) {
-    val palette = LocalBsbPalette.current
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (isAccent) palette.accentSubtle else palette.paper)
-            .border(1.dp, if (isAccent) palette.accent.copy(alpha = 0.45f) else palette.hairline, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        BasicText(
-            text = label,
-            style = TextStyle(
-                fontFamily = fontFamily,
-                fontSize = 12.5.sp,
-                fontWeight = if (isAccent) FontWeight.Medium else FontWeight.Normal,
-                color = if (isAccent) palette.accent else palette.inkSecondary,
-            ),
-        )
     }
 }
 

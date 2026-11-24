@@ -11,14 +11,13 @@ import androidx.sqlite.execSQL
 
 @Database(
     entities = [
-        RibbonEntity::class,
         HighlightEntity::class,
         NoteEntity::class,
         BookmarkEntity::class,
         ReadingHistoryEntity::class,
         BookProgressEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -42,6 +41,12 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL("DROP TABLE IF EXISTS `ribbons`")
+            }
+        }
+
         fun create(context: Context): UserDatabase {
             val dbFile = context.getDatabasePath(DB_NAME)
             dbFile.parentFile?.mkdirs()
@@ -50,7 +55,7 @@ abstract class UserDatabase : RoomDatabase() {
                 name = dbFile.absolutePath,
             )
                 .setDriver(BundledSQLiteDriver())
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

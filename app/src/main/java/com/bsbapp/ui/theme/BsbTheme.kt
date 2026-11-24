@@ -54,13 +54,9 @@ data class BsbPalette(
     val selectionBg: Color,
     val spineShadow: Color,
     val highlights: Map<String, HighlightPigment>,
-    val ribbonColors: Map<String, Color>,
 ) {
     fun highlightFor(key: String): HighlightPigment =
         highlights[key] ?: highlights.values.first()
-
-    fun ribbonColor(key: String): Color =
-        ribbonColors[key] ?: accent
 }
 
 object BsbPalettes {
@@ -127,20 +123,6 @@ object BsbPalettes {
         ),
     )
 
-    private val lightRibbons = mapOf(
-        "CRIMSON" to Color(0xFF8A3B2C),
-        "INDIGO" to Color(0xFF38506B),
-        "OLIVE" to Color(0xFF4F6644),
-        "OCHRE" to Color(0xFF8C6625),
-    )
-
-    private val darkRibbons = mapOf(
-        "CRIMSON" to Color(0xFFC97865),
-        "INDIGO" to Color(0xFF7D9BBA),
-        "OLIVE" to Color(0xFF8CA67E),
-        "OCHRE" to Color(0xFFCFA65B),
-    )
-
     val WarmCream = BsbPalette(
         theme = ReadingTheme.WARM_CREAM,
         isDark = false,
@@ -157,7 +139,6 @@ object BsbPalettes {
         selectionBg = Color(0x388A3B2C),
         spineShadow = Color(0x16231F1A),
         highlights = lightHighlights(false),
-        ribbonColors = lightRibbons,
     )
 
     val MutedStone = BsbPalette(
@@ -176,7 +157,6 @@ object BsbPalettes {
         selectionBg = Color(0x387B3528),
         spineShadow = Color(0x1822211E),
         highlights = lightHighlights(false),
-        ribbonColors = lightRibbons,
     )
 
     val SoftCharcoal = BsbPalette(
@@ -195,7 +175,6 @@ object BsbPalettes {
         selectionBg = Color(0x3DCD7C68),
         spineShadow = Color(0x30000000),
         highlights = darkHighlights(false),
-        ribbonColors = darkRibbons,
     )
 
     val AmoledDark = BsbPalette(
@@ -214,7 +193,6 @@ object BsbPalettes {
         selectionBg = Color(0x3DCC7C68),
         spineShadow = Color(0x40000000),
         highlights = darkHighlights(false),
-        ribbonColors = darkRibbons,
     )
 
     // WCAG AAA (>= 7:1 contrast for ink, secondary text, and accent) — Rule 10
@@ -234,7 +212,6 @@ object BsbPalettes {
         selectionBg = Color(0x3D781E12),
         spineShadow = Color(0x200D0C0A),
         highlights = lightHighlights(true),
-        ribbonColors = lightRibbons,
     )
 
     val HighContrastDark = BsbPalette(
@@ -253,7 +230,6 @@ object BsbPalettes {
         selectionBg = Color(0x45F29680),
         spineShadow = Color(0x45000000),
         highlights = darkHighlights(true),
-        ribbonColors = darkRibbons,
     )
 
     fun forTheme(theme: ReadingTheme): BsbPalette = when (theme) {
@@ -493,7 +469,7 @@ object BsbFonts {
 
     /**
      * Dynamic Literata optical sizing (`opsz` 7..72) in cached buckets:
-     * 10sp (micro/running heads), 12..34sp (2sp body steps), 42sp (display titles & drop caps).
+     * 10sp (micro/running heads), 12..34sp (2sp body steps), 42sp (display titles & drop chapter numerals).
      */
     fun literataForOpticalSize(opticalSizeSp: Float): FontFamily {
         val bucket = when {

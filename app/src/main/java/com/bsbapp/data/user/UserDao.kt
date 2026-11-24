@@ -11,28 +11,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface UserDao {
 
-    // Ribbons
-    @Query("SELECT * FROM ribbons ORDER BY id ASC")
-    fun observeRibbons(): Flow<List<RibbonEntity>>
-
-    @Query("SELECT * FROM ribbons ORDER BY id ASC")
-    suspend fun getAllRibbons(): List<RibbonEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRibbon(ribbon: RibbonEntity): Long
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRibbons(items: List<RibbonEntity>)
-
-    @Update
-    suspend fun updateRibbon(ribbon: RibbonEntity)
-
-    @Query("DELETE FROM ribbons WHERE id = :id")
-    suspend fun deleteRibbon(id: Long)
-
-    @Query("DELETE FROM ribbons")
-    suspend fun clearRibbons()
-
     // Highlights (BBCCCVVV range query per book)
     @Query("SELECT * FROM highlights WHERE verse_id BETWEEN :startVerseId AND :endVerseId ORDER BY verse_id ASC, start_word_idx ASC")
     fun observeHighlightsInRange(startVerseId: Int, endVerseId: Int): Flow<List<HighlightEntity>>
@@ -146,20 +124,17 @@ interface UserDao {
      */
     @Transaction
     suspend fun replaceAllUserData(
-        ribbons: List<RibbonEntity>,
         highlights: List<HighlightEntity>,
         notes: List<NoteEntity>,
         bookmarks: List<BookmarkEntity>,
         history: List<ReadingHistoryEntity>,
         bookProgress: List<BookProgressEntity>,
     ) {
-        clearRibbons()
         clearHighlights()
         clearNotes()
         clearBookmarks()
         clearHistory()
         clearBookProgress()
-        if (ribbons.isNotEmpty()) insertRibbons(ribbons)
         if (highlights.isNotEmpty()) insertHighlights(highlights)
         if (notes.isNotEmpty()) insertNotes(notes)
         if (bookmarks.isNotEmpty()) insertBookmarks(bookmarks)

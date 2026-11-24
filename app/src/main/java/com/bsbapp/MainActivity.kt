@@ -263,9 +263,6 @@ class MainActivity : ComponentActivity() {
                             is LibraryRoute -> NavEntry(route) {
                                 LibraryScreen(
                                     initialTab = route.initialTab,
-                                    currentBookId = readerState.currentBook?.id ?: 1,
-                                    currentChapter = readerState.currentChapter,
-                                    currentVerse = readerState.currentVerse,
                                     fontChoice = readerState.settings.fontChoice,
                                     onJumpToPassage = { bookId, ch, v ->
                                         popRoute()

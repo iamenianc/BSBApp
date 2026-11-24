@@ -26,7 +26,6 @@ import com.bsbapp.data.repository.FootnoteSpanItem
 import com.bsbapp.data.repository.UserDataRepository
 import com.bsbapp.data.user.HighlightEntity
 import com.bsbapp.data.user.NoteEntity
-import com.bsbapp.data.user.RibbonEntity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +47,7 @@ data class JumpReturnPoint(
 }
 
 data class VersePeekCue(
+    val bookId: Int = 0,
     val bookName: String,
     val bookShortName: String,
     val chapterNumber: Int,
@@ -62,6 +62,7 @@ data class VersePeekCue(
 }
 
 data class ActiveWordSelection(
+    val bookId: Int = 0,
     val anchorBlockId: Int,
     val chapterNumber: Int,
     val startVerse: Int,
@@ -131,6 +132,7 @@ data class ReaderUiState(
     val settings: ReaderSettings = ReaderSettings(),
     val allBooks: List<BookEntity> = emptyList(),
     val bookContent: BookContent? = null,
+    val loadedScrollBooks: List<BookContent> = emptyList(),
     val currentChapter: Int = 1,
     val currentVerse: Int = 1,
     val currentBlockId: Int = 0,
@@ -144,9 +146,8 @@ data class ReaderUiState(
     val versePeek: VersePeekCue? = null,
     val arrivalHighlightVerse: Pair<Int, Int>? = null,
     val backStack: List<JumpReturnPoint> = emptyList(),
-    val ribbons: List<RibbonEntity> = emptyList(),
-    val bookHighlights: List<HighlightEntity> = emptyList(),
-    val bookNotes: List<NoteEntity> = emptyList(),
+    val highlightsByBook: Map<Int, List<HighlightEntity>> = emptyMap(),
+    val notesByBook: Map<Int, List<NoteEntity>> = emptyMap(),
     val expandedNoteIds: Set<Long> = emptySet(),
     val activeSelection: ActiveWordSelection? = null,
     val referenceSheet: ReferenceSheetState? = null,
@@ -156,12 +157,20 @@ data class ReaderUiState(
     val pendingUndo: ReaderUndoAction? = null,
 ) {
     val currentBook: BookEntity? get() = bookContent?.book
+    val bookHighlights: List<HighlightEntity> get() = highlightsByBook[bookContent?.book?.id].orEmpty()
+    val bookNotes: List<NoteEntity> get() = notesByBook[bookContent?.book?.id].orEmpty()
     val returnPoint: JumpReturnPoint? get() = backStack.lastOrNull()
     val headerReference: String
         get() {
             val b = currentBook ?: return "${settings.lastRead.bookName} ${settings.lastRead.chapterNumber}"
             return "${b.name} $currentChapter"
         }
+
+    fun bookNameFor(bookId: Int): String =
+        loadedScrollBooks.firstOrNull { it.book.id == bookId }?.book?.name
+            ?: allBooks.firstOrNull { it.id == bookId }?.name
+            ?: currentBook?.name
+            ?: ""
 }
 
 class ReaderViewModel(
@@ -173,7 +182,9 @@ class ReaderViewModel(
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
-    private var bookAnnotationsJob: Job? = null
+    private val annotationJobsByBook = LinkedHashMap<Int, Job>()
+    private var appendScrollBookJob: Job? = null
+    private var prependScrollBookJob: Job? = null
     private var peekDismissJob: Job? = null
     private var arrivalPulseJob: Job? = null
     private var messageDismissJob: Job? = null
@@ -181,14 +192,6 @@ class ReaderViewModel(
     private var persistPositionJob: Job? = null
 
     init {
-        viewModelScope.launch {
-            userRepo.ensureDefaultRibbons()
-        }
-        viewModelScope.launch {
-            userRepo.ribbonsFlow.collectLatest { ribbons ->
-                _uiState.update { it.copy(ribbons = ribbons) }
-            }
-        }
         viewModelScope.launch {
             val initialSettings = prefsRepo.currentSettings()
             _uiState.update { it.copy(settings = initialSettings) }
@@ -212,7 +215,21 @@ class ReaderViewModel(
             prefsRepo.settingsFlow.collectLatest { updated ->
                 val canonChanged = updated.canonOrder != _uiState.value.settings.canonOrder
                 val updatedBooks = if (canonChanged) bibleRepo.getBooks(updated.canonOrder) else _uiState.value.allBooks
-                _uiState.update { it.copy(settings = updated, allBooks = updatedBooks) }
+                _uiState.update { state ->
+                    val resetLoaded = if (canonChanged && state.bookContent != null) {
+                        listOf(state.bookContent)
+                    } else {
+                        state.loadedScrollBooks
+                    }
+                    state.copy(
+                        settings = updated,
+                        allBooks = updatedBooks,
+                        loadedScrollBooks = resetLoaded,
+                    )
+                }
+                if (canonChanged) {
+                    _uiState.value.bookContent?.let { syncAnnotationObservers(setOf(it.book.id)) }
+                }
             }
         }
     }
@@ -369,6 +386,7 @@ class ReaderViewModel(
         }
         val targetBlockId = targetBlock?.id ?: 0
         val computedCharOffset = when {
+            openAtBookEnd && targetBlock != null -> targetBlock.text.length
             restoreBlockId > 0 && restoreCharOffset > 0 && targetBlock != null ->
                 restoreCharOffset.coerceIn(0, targetBlock.text.length)
             targetBlock != null && clampedVerse > 1 ->
@@ -376,9 +394,9 @@ class ReaderViewModel(
             else -> 0
         }
 
-        if (current.bookContent?.book?.id != content.book.id) {
-            observeAnnotationsForBook(content.book.id)
-        }
+        appendScrollBookJob?.cancel()
+        prependScrollBookJob?.cancel()
+        syncAnnotationObservers(setOf(content.book.id))
 
         val arrivalPeek = if (highlightArrival) {
             buildPeekCue(content, clampedChapter, clampedVerse, targetBlockId)
@@ -390,6 +408,7 @@ class ReaderViewModel(
             it.copy(
                 isReady = true,
                 bookContent = content,
+                loadedScrollBooks = listOf(content),
                 currentChapter = clampedChapter,
                 currentVerse = clampedVerse,
                 currentBlockId = targetBlockId,
@@ -437,19 +456,109 @@ class ReaderViewModel(
         }
     }
 
-    private fun observeAnnotationsForBook(bookId: Int) {
-        bookAnnotationsJob?.cancel()
-        bookAnnotationsJob = viewModelScope.launch {
-            launch {
-                userRepo.observeHighlightsForBook(bookId).collectLatest { list ->
-                    _uiState.update { it.copy(bookHighlights = list) }
+    private fun contentForBook(bookId: Int?): BookContent? {
+        val state = _uiState.value
+        if (bookId == null || bookId <= 0) return state.bookContent
+        return state.loadedScrollBooks.firstOrNull { it.book.id == bookId }
+            ?: state.bookContent?.takeIf { it.book.id == bookId }
+            ?: state.bookContent
+    }
+
+    private fun syncAnnotationObservers(activeBookIds: Set<Int>) {
+        val toRemove = annotationJobsByBook.keys.filter { it !in activeBookIds }
+        for (id in toRemove) {
+            annotationJobsByBook.remove(id)?.cancel()
+        }
+        if (toRemove.isNotEmpty()) {
+            _uiState.update { state ->
+                state.copy(
+                    highlightsByBook = state.highlightsByBook - toRemove.toSet(),
+                    notesByBook = state.notesByBook - toRemove.toSet(),
+                )
+            }
+        }
+        for (bookId in activeBookIds) {
+            if (bookId in annotationJobsByBook) continue
+            annotationJobsByBook[bookId] = viewModelScope.launch {
+                launch {
+                    userRepo.observeHighlightsForBook(bookId).collectLatest { list ->
+                        _uiState.update { it.copy(highlightsByBook = it.highlightsByBook + (bookId to list)) }
+                    }
+                }
+                launch {
+                    userRepo.observeNotesForBook(bookId).collectLatest { list ->
+                        _uiState.update { it.copy(notesByBook = it.notesByBook + (bookId to list)) }
+                    }
                 }
             }
-            launch {
-                userRepo.observeNotesForBook(bookId).collectLatest { list ->
-                    _uiState.update { it.copy(bookNotes = list) }
+        }
+    }
+
+    /**
+     * Seamlessly appends the next canonical book to the continuous vertical scroll stream
+     * when the reader approaches the end of the currently loaded books.
+     */
+    fun ensureNextBookLoadedForScroll() {
+        if (appendScrollBookJob?.isActive == true) return
+        val state = _uiState.value
+        val books = state.allBooks
+        val loaded = state.loadedScrollBooks
+        val lastLoaded = loaded.lastOrNull() ?: return
+        val idx = books.indexOfFirst { it.id == lastLoaded.book.id }
+        if (idx < 0 || idx + 1 >= books.size) return
+        val nextBookId = books[idx + 1].id
+        if (loaded.any { it.book.id == nextBookId }) return
+        val expectedNonce = state.scrollRequestNonce
+
+        appendScrollBookJob = viewModelScope.launch {
+            val nextContent = bibleRepo.getBookContent(nextBookId)
+            var activeIds: Set<Int>? = null
+            _uiState.update { cur ->
+                if (cur.scrollRequestNonce != expectedNonce) return@update cur
+                if (cur.loadedScrollBooks.any { it.book.id == nextContent.book.id }) return@update cur
+                var updated = cur.loadedScrollBooks + nextContent
+                val curIdx = updated.indexOfFirst { it.book.id == cur.bookContent?.book?.id }
+                if (updated.size > 5 && curIdx >= 3) {
+                    updated = updated.drop(1)
                 }
+                activeIds = updated.map { it.book.id }.toSet()
+                cur.copy(loadedScrollBooks = updated)
             }
+            activeIds?.let { syncAnnotationObservers(it) }
+        }
+    }
+
+    /**
+     * Seamlessly prepends the previous canonical book to the continuous vertical scroll stream
+     * when the reader scrolls near the top of the first loaded book.
+     */
+    fun ensurePreviousBookLoadedForScroll() {
+        if (prependScrollBookJob?.isActive == true) return
+        val state = _uiState.value
+        val books = state.allBooks
+        val loaded = state.loadedScrollBooks
+        val firstLoaded = loaded.firstOrNull() ?: return
+        val idx = books.indexOfFirst { it.id == firstLoaded.book.id }
+        if (idx <= 0) return
+        val prevBookId = books[idx - 1].id
+        if (loaded.any { it.book.id == prevBookId }) return
+        val expectedNonce = state.scrollRequestNonce
+
+        prependScrollBookJob = viewModelScope.launch {
+            val prevContent = bibleRepo.getBookContent(prevBookId)
+            var activeIds: Set<Int>? = null
+            _uiState.update { cur ->
+                if (cur.scrollRequestNonce != expectedNonce) return@update cur
+                if (cur.loadedScrollBooks.any { it.book.id == prevContent.book.id }) return@update cur
+                var updated = listOf(prevContent) + cur.loadedScrollBooks
+                val curIdx = updated.indexOfFirst { it.book.id == cur.bookContent?.book?.id }
+                if (updated.size > 5 && curIdx >= 0 && curIdx <= updated.lastIndex - 3) {
+                    updated = updated.dropLast(1)
+                }
+                activeIds = updated.map { it.book.id }.toSet()
+                cur.copy(loadedScrollBooks = updated)
+            }
+            activeIds?.let { syncAnnotationObservers(it) }
         }
     }
 
@@ -460,12 +569,20 @@ class ReaderViewModel(
         scrollFraction: Float = 0f,
         dissolveChrome: Boolean = true,
         charOffset: Int = 0,
+        bookId: Int? = null,
     ) {
-        val book = _uiState.value.currentBook ?: return
+        val stateBefore = _uiState.value
+        val activeContent = if (bookId != null && bookId != stateBefore.bookContent?.book?.id) {
+            stateBefore.loadedScrollBooks.firstOrNull { it.book.id == bookId } ?: stateBefore.bookContent
+        } else {
+            stateBefore.bookContent
+        } ?: return
+        val book = activeContent.book
         val clampedFrac = scrollFraction.coerceIn(0f, 0.98f)
         val clampedChar = charOffset.coerceAtLeast(0)
         _uiState.update { state ->
             state.copy(
+                bookContent = activeContent,
                 currentChapter = chapterNumber,
                 currentVerse = verseNumber.coerceAtLeast(1),
                 currentBlockId = blockId,
@@ -572,8 +689,9 @@ class ReaderViewModel(
      */
     fun hasHighlightAt(block: BlockEntity, rawCharOffset: Int): Boolean {
         val state = _uiState.value
-        val content = state.bookContent ?: return false
-        if (state.bookHighlights.isEmpty()) return false
+        val content = contentForBook(block.bookId) ?: return false
+        val highlights = state.highlightsByBook[content.book.id].orEmpty()
+        if (highlights.isEmpty()) return false
         val segs = content.segmentsByBlock[block.id].orEmpty()
         val tappedSeg = segs.firstOrNull { rawCharOffset in it.startChar..it.endChar } ?: return false
         val segText = block.text.substring(
@@ -588,7 +706,7 @@ class ReaderViewModel(
             -1
         }
         val verseNum = tappedSeg.verseNumber
-        return state.bookHighlights.any { hl ->
+        return highlights.any { hl ->
             hl.chapterNumber == block.chapterNumber && when {
                 hl.startVerse == hl.endVerse ->
                     verseNum == hl.startVerse && wholeWordIdx >= 0 && wholeWordIdx in hl.startWordIdx..hl.endWordIdx
@@ -598,7 +716,7 @@ class ReaderViewModel(
     }
 
     fun onVerseTapped(block: BlockEntity, rawCharOffset: Int) {
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(block.bookId) ?: return
         val state = _uiState.value
 
         // Item 8: Dismiss any open sheet first before touching the scripture canvas
@@ -639,8 +757,9 @@ class ReaderViewModel(
             ?: block.startVerse
             ?: state.currentVerse
 
+        val bookHls = state.highlightsByBook[content.book.id].orEmpty()
         // Item 12: 1-tap highlight editing — tapping directly on an existing highlight opens CompactSelectionBar
-        if (tappedSeg != null && state.bookHighlights.isNotEmpty()) {
+        if (tappedSeg != null && bookHls.isNotEmpty()) {
             val segText = block.text.substring(
                 tappedSeg.startChar.coerceIn(0, block.text.length),
                 tappedSeg.endChar.coerceIn(0, block.text.length),
@@ -652,7 +771,7 @@ class ReaderViewModel(
             } else {
                 -1
             }
-            val tappedHl = state.bookHighlights.firstOrNull { hl ->
+            val tappedHl = bookHls.firstOrNull { hl ->
                 hl.chapterNumber == block.chapterNumber && when {
                     hl.startVerse == hl.endVerse ->
                         verseNum == hl.startVerse && wholeWordIdx >= 0 && wholeWordIdx in hl.startWordIdx..hl.endWordIdx
@@ -673,6 +792,7 @@ class ReaderViewModel(
             it.copy(
                 versePeek = peek,
                 chromeVisible = true,
+                bookContent = content,
                 currentChapter = block.chapterNumber,
                 currentVerse = verseNum,
                 currentBlockId = block.id,
@@ -714,6 +834,7 @@ class ReaderViewModel(
         _uiState.update {
             it.copy(
                 activeSelection = ActiveWordSelection(
+                    bookId = content.book.id,
                     anchorBlockId = startBlkId,
                     chapterNumber = hl.chapterNumber,
                     startVerse = hl.startVerse,
@@ -741,10 +862,11 @@ class ReaderViewModel(
     private fun buildPeekCue(content: BookContent, chapterNumber: Int, verseNumber: Int, blockId: Int): VersePeekCue {
         val fns = content.footnotesByVerse[chapterNumber to verseNumber].orEmpty()
         val xrefs = content.crossRefsByVerse[chapterNumber to verseNumber].orEmpty()
-        val notes = _uiState.value.bookNotes.filter {
+        val notes = _uiState.value.notesByBook[content.book.id].orEmpty().filter {
             it.chapterNumber == chapterNumber && verseNumber in it.startVerse..it.endVerse
         }
         return VersePeekCue(
+            bookId = content.book.id,
             bookName = content.book.name,
             bookShortName = content.book.shortName,
             chapterNumber = chapterNumber,
@@ -775,7 +897,7 @@ class ReaderViewModel(
      * specific tapped verse's note when provided.
      */
     fun openReferencesForBlock(block: BlockEntity, tappedVerse: Int? = null) {
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(block.bookId) ?: return
         viewModelScope.launch {
             val blockFns = content.footnotesByBlock[block.id].orEmpty()
             val blockXrefs = content.crossRefsByBlock[block.id].orEmpty()
@@ -836,8 +958,9 @@ class ReaderViewModel(
         verseNumber: Int,
         focusedFootnoteId: Int? = null,
         omittedRequestedVerse: Int? = null,
+        bookId: Int? = null,
     ) {
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(bookId) ?: return
         viewModelScope.launch {
             val fns = content.footnotesByVerse[chapterNumber to verseNumber].orEmpty()
             val xrefs = content.crossRefsByVerse[chapterNumber to verseNumber].orEmpty()
@@ -990,7 +1113,7 @@ class ReaderViewModel(
         } else {
             null
         }
-        val existingHl = _uiState.value.bookHighlights.firstOrNull {
+        val existingHl = _uiState.value.highlightsByBook[content.book.id].orEmpty().firstOrNull {
             it.chapterNumber == chapterNumber &&
                 it.startVerse == verseNumber &&
                 it.endVerse == verseNumber &&
@@ -999,6 +1122,7 @@ class ReaderViewModel(
         _uiState.update { state ->
             state.copy(
                 activeSelection = ActiveWordSelection(
+                    bookId = content.book.id,
                     anchorBlockId = startBlkId,
                     chapterNumber = chapterNumber,
                     startVerse = verseNumber,
@@ -1028,9 +1152,9 @@ class ReaderViewModel(
      * If a selection already exists in the same chapter, long-pressing a second target word extends the range.
      */
     fun startWordSelection(block: BlockEntity, rawCharOffset: Int) {
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(block.bookId) ?: return
         val existingSel = _uiState.value.activeSelection
-        if (existingSel != null && existingSel.chapterNumber == block.chapterNumber) {
+        if (existingSel != null && existingSel.bookId == block.bookId && existingSel.chapterNumber == block.chapterNumber) {
             extendSelectionToTarget(block, rawCharOffset)
             return
         }
@@ -1052,7 +1176,7 @@ class ReaderViewModel(
         } else {
             null
         }
-        val existingHl = _uiState.value.bookHighlights.firstOrNull {
+        val existingHl = _uiState.value.highlightsByBook[content.book.id].orEmpty().firstOrNull {
             it.chapterNumber == block.chapterNumber &&
                 verseNum in it.startVerse..it.endVerse &&
                 (it.endVerse > it.startVerse || wholeWordIdx in it.startWordIdx..it.endWordIdx)
@@ -1061,6 +1185,7 @@ class ReaderViewModel(
         _uiState.update {
             it.copy(
                 activeSelection = ActiveWordSelection(
+                    bookId = content.book.id,
                     anchorBlockId = block.id,
                     chapterNumber = block.chapterNumber,
                     startVerse = verseNum,
@@ -1095,8 +1220,8 @@ class ReaderViewModel(
         targetBlock: BlockEntity,
         targetRawChar: Int,
     ) {
-        val content = _uiState.value.bookContent ?: return
-        if (anchorBlock.chapterNumber != targetBlock.chapterNumber) return
+        if (anchorBlock.bookId != targetBlock.bookId || anchorBlock.chapterNumber != targetBlock.chapterNumber) return
+        val content = contentForBook(anchorBlock.bookId) ?: return
         val (anchorVerse, anchorWord) = resolveWholeVerseWordAt(content, anchorBlock, anchorRawChar) ?: return
         val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
 
@@ -1128,8 +1253,8 @@ class ReaderViewModel(
      */
     fun updateSelectionStartHandle(targetBlock: BlockEntity, targetRawChar: Int) {
         val sel = _uiState.value.activeSelection ?: return
-        val content = _uiState.value.bookContent ?: return
-        if (targetBlock.chapterNumber != sel.chapterNumber) return
+        val content = contentForBook(sel.bookId) ?: return
+        if (targetBlock.bookId != content.book.id || targetBlock.chapterNumber != sel.chapterNumber) return
         val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
 
         if (!sel.isMultiVerseOrWholeVerse && targetVerse == sel.endVerse) {
@@ -1153,8 +1278,8 @@ class ReaderViewModel(
      */
     fun updateSelectionEndHandle(targetBlock: BlockEntity, targetRawChar: Int) {
         val sel = _uiState.value.activeSelection ?: return
-        val content = _uiState.value.bookContent ?: return
-        if (targetBlock.chapterNumber != sel.chapterNumber) return
+        val content = contentForBook(sel.bookId) ?: return
+        if (targetBlock.bookId != content.book.id || targetBlock.chapterNumber != sel.chapterNumber) return
         val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
 
         if (!sel.isMultiVerseOrWholeVerse && targetVerse == sel.startVerse) {
@@ -1175,8 +1300,8 @@ class ReaderViewModel(
 
     fun extendSelectionToTarget(block: BlockEntity, rawCharOffset: Int) {
         val sel = _uiState.value.activeSelection ?: return
-        val content = _uiState.value.bookContent ?: return
-        if (block.chapterNumber != sel.chapterNumber) {
+        val content = contentForBook(sel.bookId) ?: return
+        if (block.bookId != content.book.id || block.chapterNumber != sel.chapterNumber) {
             clearSelection()
             return
         }
@@ -1204,13 +1329,13 @@ class ReaderViewModel(
 
     fun expandSelectionWholeVerse() {
         val sel = _uiState.value.activeSelection ?: return
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(sel.bookId) ?: return
         selectVerseRange(content, sel.chapterNumber, sel.startVerse, sel.endVerse)
     }
 
     fun nudgeSelectionVerseRange(deltaEnd: Int) {
         val sel = _uiState.value.activeSelection ?: return
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(sel.bookId) ?: return
         val maxV = content.chapters.firstOrNull { it.chapterNumber == sel.chapterNumber }?.verseCount ?: sel.endVerse
         val newEnd = (sel.endVerse + deltaEnd).coerceIn(sel.startVerse, maxV.coerceAtLeast(sel.startVerse))
         selectVerseRange(content, sel.chapterNumber, sel.startVerse, newEnd)
@@ -1218,7 +1343,7 @@ class ReaderViewModel(
 
     fun nudgeSelectionStart(delta: Int) {
         val sel = _uiState.value.activeSelection ?: return
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(sel.bookId) ?: return
         if (sel.isMultiVerseOrWholeVerse) {
             val newStart = (sel.startVerse + delta).coerceIn(1, sel.endVerse)
             selectVerseRange(content, sel.chapterNumber, newStart, sel.endVerse)
@@ -1240,7 +1365,7 @@ class ReaderViewModel(
 
     fun nudgeSelectionEnd(delta: Int) {
         val sel = _uiState.value.activeSelection ?: return
-        val content = _uiState.value.bookContent ?: return
+        val content = contentForBook(sel.bookId) ?: return
         if (sel.isMultiVerseOrWholeVerse) {
             nudgeSelectionVerseRange(delta)
             return
@@ -1300,8 +1425,8 @@ class ReaderViewModel(
     }
 
     fun updateExistingHighlightStyle(styleKey: String) {
-        val book = _uiState.value.currentBook ?: return
         val sel = _uiState.value.activeSelection ?: return
+        val book = contentForBook(sel.bookId)?.book ?: return
         val hlId = sel.existingHighlightId ?: return
         val colorKey = sel.existingHighlightColorKey ?: "OCHRE"
         viewModelScope.launch {
@@ -1334,8 +1459,8 @@ class ReaderViewModel(
     }
 
     fun applyHighlight(colorKey: String, styleKey: String) {
-        val book = _uiState.value.currentBook ?: return
         val sel = _uiState.value.activeSelection ?: return
+        val book = contentForBook(sel.bookId)?.book ?: return
         viewModelScope.launch {
             val startVid = VerseId.of(book.id, sel.chapterNumber, sel.startVerse)
             val endVid = VerseId.of(book.id, sel.chapterNumber, sel.endVerse)
@@ -1370,8 +1495,10 @@ class ReaderViewModel(
     }
 
     fun removeSelectedHighlight() {
-        val hlId = _uiState.value.activeSelection?.existingHighlightId ?: return
-        val deletedEntity = _uiState.value.bookHighlights.firstOrNull { it.id == hlId }
+        val sel = _uiState.value.activeSelection ?: return
+        val hlId = sel.existingHighlightId ?: return
+        val deletedEntity = _uiState.value.highlightsByBook[sel.bookId].orEmpty().firstOrNull { it.id == hlId }
+            ?: _uiState.value.bookHighlights.firstOrNull { it.id == hlId }
         viewModelScope.launch {
             userRepo.deleteHighlight(hlId)
             _uiState.update { it.copy(activeSelection = null) }
@@ -1388,9 +1515,9 @@ class ReaderViewModel(
      * clause in the same verse creates a second distinct margin note instead of overwriting!
      */
     fun openNoteEditorFromSelection() {
-        val book = _uiState.value.currentBook ?: return
         val sel = _uiState.value.activeSelection ?: return
-        val notesOnVerse = _uiState.value.bookNotes.filter {
+        val book = contentForBook(sel.bookId)?.book ?: return
+        val notesOnVerse = _uiState.value.notesByBook[book.id].orEmpty().filter {
             it.chapterNumber == sel.chapterNumber && it.startVerse == sel.startVerse
         }
         val exactMatch = notesOnVerse.firstOrNull {
@@ -1420,7 +1547,7 @@ class ReaderViewModel(
     }
 
     fun openNoteEditorForExisting(note: NoteEntity) {
-        val countOnVerse = _uiState.value.bookNotes.count {
+        val countOnVerse = _uiState.value.notesByBook[note.bookId].orEmpty().count {
             it.chapterNumber == note.chapterNumber && it.startVerse == note.startVerse
         }
         _uiState.update {
@@ -1448,10 +1575,11 @@ class ReaderViewModel(
      * accidental silent duplicates), OR creates a fresh additional note when [forceNew] is true.
      */
     fun openNoteEditorForCurrentVerse(forceNew: Boolean = false) {
-        val content = _uiState.value.bookContent ?: return
-        val ch = _uiState.value.versePeek?.chapterNumber ?: _uiState.value.currentChapter
-        val v = _uiState.value.versePeek?.verseNumber ?: _uiState.value.currentVerse
-        val notesOnVerse = _uiState.value.bookNotes.filter {
+        val peek = _uiState.value.versePeek
+        val content = contentForBook(peek?.bookId) ?: return
+        val ch = peek?.chapterNumber ?: _uiState.value.currentChapter
+        val v = peek?.verseNumber ?: _uiState.value.currentVerse
+        val notesOnVerse = _uiState.value.notesByBook[content.book.id].orEmpty().filter {
             it.chapterNumber == ch && v in it.startVerse..it.endVerse
         }
         val existing = if (!forceNew) notesOnVerse.firstOrNull() else null
@@ -1505,7 +1633,8 @@ class ReaderViewModel(
         val editor = _uiState.value.noteEditor ?: return
         val trimmed = editor.body.trim()
         val deletedEntity = if (trimmed.isEmpty() && editor.existingNoteId != 0L) {
-            _uiState.value.bookNotes.firstOrNull { it.id == editor.existingNoteId }
+            _uiState.value.notesByBook[editor.bookId].orEmpty().firstOrNull { it.id == editor.existingNoteId }
+                ?: _uiState.value.bookNotes.firstOrNull { it.id == editor.existingNoteId }
         } else null
         viewModelScope.launch {
             if (trimmed.isEmpty() && editor.existingNoteId != 0L) {
@@ -1540,7 +1669,7 @@ class ReaderViewModel(
     }
 
     fun deleteNote(noteId: Long) {
-        val deletedEntity = _uiState.value.bookNotes.firstOrNull { it.id == noteId }
+        val deletedEntity = _uiState.value.notesByBook.values.flatten().firstOrNull { it.id == noteId }
         viewModelScope.launch {
             userRepo.deleteNote(noteId)
             _uiState.update { it.copy(noteEditor = null, expandedNoteIds = it.expandedNoteIds - noteId) }
@@ -1597,8 +1726,8 @@ class ReaderViewModel(
     }
 
     fun toggleBookmarkForSelection() {
-        val book = _uiState.value.currentBook ?: return
         val sel = _uiState.value.activeSelection ?: return
+        val book = contentForBook(sel.bookId)?.book ?: return
         viewModelScope.launch {
             val added = userRepo.toggleBookmark(
                 bookId = book.id,
@@ -1612,8 +1741,8 @@ class ReaderViewModel(
     }
 
     fun formatSelectionForCopy(format: CopyFormat): String? {
-        val content = _uiState.value.bookContent ?: return null
         val sel = _uiState.value.activeSelection ?: return null
+        val content = contentForBook(sel.bookId) ?: return null
         val numbered = (sel.startVerse..sel.endVerse).mapNotNull { v ->
             val txt = content.verseText(sel.chapterNumber, v)
             if (txt.isNotEmpty()) v to txt else null
@@ -1632,15 +1761,6 @@ class ReaderViewModel(
             numberedVerses = if (sel.isMultiVerseOrWholeVerse || sel.endVerse > sel.startVerse) numbered else listOf(sel.startVerse to sel.exactQuote),
             format = format,
         )
-    }
-
-    fun dropRibbonAtVerse(ribbon: RibbonEntity, chapter: Int, verse: Int, blockId: Int) {
-        val book = _uiState.value.currentBook ?: return
-        viewModelScope.launch {
-            userRepo.moveRibbonTo(ribbon, book.id, chapter, verse, blockId)
-            _uiState.update { it.copy(versePeek = null) }
-            showMessage("Moved “${ribbon.name}” ribbon to ${book.shortName} $chapter:$verse")
-        }
     }
 
     // Zero-I/O live in-memory previews during slider drags (committed to DataStore onValueChangeFinished — Polish #8)

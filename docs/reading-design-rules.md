@@ -1,6 +1,6 @@
 # BSBApp Reading & Design Rules
 
-Unified typographic, layout, interaction, and architectural rules tailored to **BSBApp**—an offline-first Android reader built around the bundled Berean Standard Bible (`bsb_usx.zip` → `bsb.db`) and local user storage (`user.db` + DataStore).
+Unified typographic, layout, interaction, and architectural rules tailored to **BSBApp**—an offline-first Android reader built around the bundled Berean Standard Bible (`bsb_usx.zip` → `assets/bsb.db.gzip`) and local user storage (`user.db` + DataStore).
 
 ---
 
@@ -16,7 +16,7 @@ Unified typographic, layout, interaction, and architectural rules tailored to **
 ### 2. Strict Typographic Measure & Adaptive Accessibility Scaling
 - Target a **60–75 character** line measure at default reading sizes (`16–20sp`).
 - On phones in portrait, render a single column framed by balanced margins. On unfolded foldables, tablets, and landscape displays, either center a single generous column or render a two-page book spread with subtle spine-gutter shading.
-- **Graceful Degradation Thresholds:** When effective type size (user preference × Android `fontScale`, such as `150%–200%` accessibility scaling) reaches `≥ 24sp`, relax the measure to **35–45 characters**, collapse two-page spreads to a single column, and suspend drop caps and strict cross-spread baseline-grid snapping so large print never clips or leaves awkward gaps.
+- **Graceful Degradation Thresholds:** When effective type size (user preference × Android `fontScale`, such as `150%–200%` accessibility scaling) reaches `≥ 24sp`, relax the measure to **35–45 characters**, collapse two-page spreads to a single column, and suspend drop chapter numerals and strict cross-spread baseline-grid snapping so large print never clips or leaves awkward gaps.
 
 ### 3. Even Typographic Texture, Hyphenation & Optical Margins
 - Balance column width, word spacing, and line breaks so pages read as calm, uniform blocks of type without distracting rivers: enable full hyphenation (`HyphenationFrequency.FullFast` on API 33+, falling back to `Full` or clean ragged-right alignment on API 26–32 and narrow columns `< 45` characters) alongside tuned `JustificationMode.InterWord`.
@@ -24,7 +24,7 @@ Unified typographic, layout, interaction, and architectural rules tailored to **
 
 ### 4. Consistent Vertical Rhythm & Active Whitespace
 - Anchor prose, poetic stanzas, and marginal indicators to a shared vertical baseline grid so lines align horizontally across opposing pages in two-page spreads (suspended automatically above the Rule 2 large-print threshold).
-- Enforce explicit `LineHeightStyle` alignment and `includeFontPadding = false` (with measured cap-height/baseline offsets for drop caps) so OEM font metric variations never break vertical rhythm.
+- Enforce explicit `LineHeightStyle` alignment and `includeFontPadding = false` (with measured cap-height/baseline offsets for drop chapter numerals) so OEM font metric variations never break vertical rhythm.
 - Use generous, classically proportioned margins as active framing, strictly honoring Android display cutouts, rounded corners, and system gesture bars (`WindowInsets`).
 
 ### 5. Literary Genre Typesetting from USX Styles
@@ -50,8 +50,9 @@ Map rendering directly to `bsb_usx.zip` paragraph styles (`<para>`) and inline s
 - **Omitted & Disputed Verses:** `bsb_usx.zip` omits 16 traditional verses from the main stream (e.g., Matthew 17:21, Acts 8:37, Romans 16:24) and preserves them inside `<note style="f">` via `<char style="fv">` on the preceding verse, while disputed passages in the main text (e.g., Mark 16:9–20, John 7:53–8:11) carry manuscript notes on the preceding verse. Jumping directly to an omitted verse number lands on its anchor verse and automatically opens/focuses the corresponding footnote; main-stream disputed passages rely on subtle margin footnote cues rather than intrusive inline UI chrome; verse-bridge labels (e.g., `1–2`), if encountered in future sources, display their full range cleanly in peek pills and jump targets.
 
 ### 8. Quiet, Structural Chapter Boundaries
-- Replace heavy chapter banners with subtle **margin numerals**, allowing prose to flow continuously across chapter breaks without splitting mid-argument paragraphs. In `bsb_usx.zip`, `<chapter>` markers always sit between `<para>` elements (including 93 mid-sentence chapter transitions); detect continuation across chapter boundaries via `\nb` if present or missing terminal punctuation on the preceding chapter's final prose paragraph.
-- Reserve **classic drop caps** strictly for book openings and standalone structural starts (e.g., individual Psalms) where a new paragraph naturally begins, using measured baseline alignment (Rule 4) and disabling them at large accessibility type sizes (Rule 2).
+- Replace heavy chapter banners with subtle **margin numerals** (default, with an optional **drop numeral** style in display settings) for multi-chapter books outside the Psalms, allowing prose to flow continuously across chapter breaks without splitting mid-argument paragraphs. In `bsb_usx.zip`, `<chapter>` markers always sit between `<para>` elements (including 93 mid-sentence chapter transitions); detect continuation across chapter boundaries via `\nb` if present or missing terminal punctuation on the preceding chapter's final prose paragraph. Single-chapter books omit chapter numerals.
+- **No Letter Drop Caps (Strict Ban):** Never render drop caps on the first letter of words anywhere in the app. Drop-cap styling is restricted exclusively to **chapter numerals** (using measured baseline alignment per Rule 4 and falling back to margin numerals at large accessibility type sizes per Rule 2 and on mid-sentence continuations) — and is **never** used in the Psalms.
+- **Psalms Chapter Headings:** In the Book of Psalms, introduce every new chapter (Psalm 1–150) with a quiet **small-caps line** (e.g., `PSALM 96`, placed beneath any `BOOK I`–`BOOK V` division header and above any section heading, superscription, or opening stanza) rather than drop or margin numerals.
 - Signal scene shifts, Psalm book divisions (`ms`/`mr`), and major section breaks with understated **literary ornaments** rather than UI lines, boxes, or banners.
 
 ### 9. Canonical Arrangements & Optional Book Flyleaves
@@ -69,7 +70,7 @@ Map rendering directly to `bsb_usx.zip` paragraph styles (`<para>`) and inline s
 - Support optional mapping of Android's system Light/Dark mode to the user's preferred Cream/Stone vs. Charcoal/High-Contrast theme, without erratic auto-switching from ambient-light sensor fluctuations.
 
 ### 11. Extreme Restraint with Accent Colors & Symbols
-- Rely almost entirely on subtle tonal shifts in neutral paper and ink shades. Reserve a single muted accent color (contrast-verified per theme) for structural markers (drop caps, chapter numerals, and optional `wj` red-letter toggles).
+- Rely almost entirely on subtle tonal shifts in neutral paper and ink shades. Reserve a single muted accent color (contrast-verified per theme) for structural markers (chapter numerals, Psalm small-caps headings, and optional `wj` red-letter toggles).
 - Keep UI icons minimal and monochrome, matching the stroke weight and character of the primary serif typeface.
 
 ### 12. Flat Editorial Surfaces, Calm Transitions & E-Ink Support
@@ -81,17 +82,17 @@ Map rendering directly to `bsb_usx.zip` paragraph styles (`<para>`) and inline s
 
 ## IV. Android Navigation, Ergonomics & Reading Flow
 
-### 13. Threshold-Free Direct Launch & Reading Ribbons
+### 13. Threshold-Free Direct Launch & Per-Book Progress
 - Launch straight to the reader's exact last-read line—bypassing splash screens, home dashboards, "verse of the day" feeds, and modal interruptions.
-- **First-Install `bsb.db` Readiness:** Because Android's SQLite / `BundledSQLiteDriver` cannot query a compressed APK asset directly, either package `bsb.db` uncompressed (`noCompress`) for direct read-only access or copy `assets/bsb.db` once per DB version to internal app storage without blocking cold-start UI; every subsequent launch opens straight to the last-read line in **< 100ms**.
-- Support **2–4 physical-book style Ribbons** (e.g., Old Testament, New Testament, Psalms) stored locally alongside the active position so readers can track parallel reading tracks without dashboards or reading plans.
+- **First-Install `bsb.db.gzip` Readiness:** Package the pre-compiled scripture database as `assets/bsb.db.gzip` (`noCompress += "gzip"`) and stream-decompress it lazily once per `BUNDLED_DB_VERSION` to internal app storage via atomic rename on `Dispatchers.IO` without blocking cold-start UI; every subsequent launch verifies the unpacked DB in `< 1ms` and opens straight to the last-read line in **< 100ms**.
+- Track **per-book reading progress** (`book_progress` in `user.db`, enabling one-tap *"Continue Ch. X:Y"* per book in the picker) alongside **Bookmarks** and **Recent Passages** in the Study Archive so readers can follow parallel books without dashboards or reading plans.
 
 ### 14. Dissolving Chrome & Thumb-Reach Controls
 - Automatically fade out (or instant-cut in E-Ink mode) navigation bars, toolbars, and progress indicators as soon as reading or scrolling begins; summon or dismiss them via a deliberate center-zone tap or back gesture.
-- Anchor primary interactive triggers (book/chapter picker, ribbons, search, settings) near the **bottom edge** within natural one-handed thumb reach, keeping frequent actions out of top screen corners.
+- Anchor primary interactive triggers (book/chapter picker, integrated chapter scrubber, Study Archive, search, and live `Aa` display/settings) near the **bottom edge** within natural one-handed thumb reach, keeping frequent actions out of top screen corners.
 
 ### 15. Hit-Target Priority, Pagination & Fast Reference Entry
-- Let readers choose between **spatial pagination** (discrete page turns building spatial memory) and **continuous vertical scroll**.
+- Let readers choose between **spatial pagination** (discrete page turns building spatial memory, with configurable `Left / Right`, `Swipe Only`, or `One-Handed` edge-tap modes plus optional hardware volume-key turning) and **vertical scroll** (chapter-bounded for narrative/epistolary books, continuous multi-chapter scroll for Poetry & Wisdom + Lamentations).
 - **Strict Hit-Target Priority & Bezel Protection (Pagination Mode):** Enforce `≥ 48dp` minimum touch targets (via hit slop) and evaluate taps in strict priority order so readers never turn a page by mistake when checking a footnote or verse coordinate:
   1. **Outermost Bezel-Rejection Strip (Dead Zone):** Ignore edge palm/finger touches on thin-bezel phones.
   2. **Interactive Text & Margin Targets:** Footnote/cross-reference cues, existing highlight/note indicators, and text-selection handles always take highest priority.
@@ -121,7 +122,7 @@ Map rendering directly to `bsb_usx.zip` paragraph styles (`<para>`) and inline s
 - Respect Android Focus / Do Not Disturb states, suppress non-essential alerts, and keep the screen gently awake only during active reading touches before yielding to normal system idle timeouts.
 
 ### 19. Self-Contained Offline Baseline & FTS5 Search Contract
-- Bundle the pre-compiled `bsb.db` (text, footnotes, `<ref>` targets, `wj` spans, and SQLite **FTS5** full-text index) inside `app/src/main/assets/bsb.db` from first install—requiring zero upfront downloads or network access, opened via `BundledSQLiteDriver` (Rule 13).
+- Bundle the pre-compiled scripture database (text, footnotes, `<ref>` targets, `wj` spans, and SQLite **FTS5** full-text index) inside `app/src/main/assets/bsb.db.gzip` from first install—requiring zero upfront downloads or network access, lazily unpacked and opened read-only via `BundledSQLiteDriver` (Rule 13).
 - Execute keyword/phrase searches (filterable by testament, genre, or book) and parsed passage jumps in **under 100ms** completely offline.
 - **FTS5 Tokenization & Indexing Contract:**
   - Configure `unicode61 remove_diacritics 2` and normalize typographic punctuation (`’`/`‘` → `'`, `“`/`”` → `"`, `–`/`—` → `-`) at both index and query time so ASCII queries (`don't`, `Paul's`) match `bsb_usx.zip` curly punctuation.
@@ -133,5 +134,5 @@ Map rendering directly to `bsb_usx.zip` paragraph styles (`<para>`) and inline s
 - Render pages as static frames with zero background network polling, analytics pings, or unnecessary recompositions once a page settles.
 
 ### 21. User Autonomy, Lossless Backup & Local Portability
-- Require no accounts, sign-ins, or proprietary cloud lock-in. Commit all highlights, ribbons, bookmarks, and notes immediately to local `user.db`.
-- **Dual Export & Lossless Restore:** Provide one-tap human-readable export to **plain text / Markdown** alongside a **lossless local export/import** (versioned JSON archive or raw `user.db` snapshot via Android Storage Access Framework) so exact span anchors, notes, and ribbons migrate intact across devices—without relying solely on Android Auto Backup (which caps at 25 MB and is unavailable when cloud backup is disabled or on de-Googled builds such as GrapheneOS).
+- Require no accounts, sign-ins, or proprietary cloud lock-in. Commit all highlights, margin notes, bookmarks, reading history, and per-book progress immediately to local `user.db`.
+- **Dual Export & Lossless Restore:** Provide one-tap human-readable export to **Markdown** alongside a **lossless local export/import** (versioned JSON archive `BsbBackupArchive` via Android Storage Access Framework) so exact span anchors, notes, bookmarks, reading progress, and reader preferences migrate intact across devices—without relying solely on Android Auto Backup (which caps at 25 MB and is unavailable when cloud backup is disabled or on de-Googled builds such as GrapheneOS).

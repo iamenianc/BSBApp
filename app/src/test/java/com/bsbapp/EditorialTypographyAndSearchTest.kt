@@ -7,12 +7,18 @@ import androidx.compose.ui.unit.em
 import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
 import com.bsbapp.data.bible.InlineSpanEntity
+import com.bsbapp.data.prefs.ChapterNumeralStyle
 import com.bsbapp.data.prefs.FontChoice
+import com.bsbapp.data.prefs.PageTapMode
+import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingTheme
+import com.bsbapp.ui.reader.ChapterMarkerMode
 import com.bsbapp.ui.reader.ScriptureAnnotatedBuilder
-import com.bsbapp.ui.reader.computeDropCapWrapLines
-import com.bsbapp.ui.reader.isContinuousScrollBook
+import com.bsbapp.ui.reader.evaluatePaginationTapZone
+import com.bsbapp.ui.reader.formatPsalmChapterHeadingText
+import com.bsbapp.ui.reader.psalmHeadingBlockIdsByChapter
 import com.bsbapp.ui.reader.resolveBookTitleHeader
+import com.bsbapp.ui.reader.resolveChapterNumeralMode
 import com.bsbapp.ui.search.highlightMatches
 import com.bsbapp.ui.theme.BsbPalettes
 import org.junit.Assert.assertEquals
@@ -75,7 +81,7 @@ class EditorialTypographyAndSearchTest {
     }
 
     @Test
-    fun dropCapWithLeadingQuotePreservesExactNdSmallCapsAndWjOffsets() {
+    fun openingQuotePreservesFullWordTextNdSmallCapsAndWjOffsets() {
         val raw = "“LORD, hear my prayer.”"
         val block = BlockEntity(
             id = 1,
@@ -97,7 +103,7 @@ class EditorialTypographyAndSearchTest {
             InlineSpanEntity(id = 1, blockId = 1, verseNumber = 1, startChar = 0, endChar = raw.length, style = "wj"),
             InlineSpanEntity(id = 2, blockId = 1, verseNumber = 1, startChar = 1, endChar = 5, style = "nd"),
         )
-        // Drop cap consumes "“L" (2 chars), leaving "ORD, hear my prayer.”"
+        // Letter drop caps are banned: full opening quote and initial 'L' stay intact in body text
         val built = ScriptureAnnotatedBuilder.buildBlockText(
             block = block,
             segments = emptyList(),
@@ -110,18 +116,16 @@ class EditorialTypographyAndSearchTest {
             showVerseNumbers = false,
             activeSelection = null,
             arrivalHighlightVerse = null,
-            omitLeadingChars = 2,
-            leadInSmallCaps = true,
         )
-        assertEquals("ORD, hear my prayer.”", built.annotated.text)
+        assertEquals(raw, built.annotated.text)
         val ndSpan = built.annotated.spanStyles.firstOrNull {
             it.item.fontFeatureSettings?.contains("c2sc") == true
         }
-        assertTrue("Expected c2sc small-caps span on remaining 'ORD'", ndSpan != null)
+        assertTrue("Expected c2sc small-caps span on 'ORD'", ndSpan != null)
         assertEquals("ORD", built.annotated.text.substring(ndSpan!!.start, ndSpan.end))
 
         val wjSpan = built.annotated.spanStyles.firstOrNull { it.item.color == BsbPalettes.WarmCream.accent }
-        assertTrue("Expected wj red-letter span across remaining quote", wjSpan != null)
+        assertTrue("Expected wj red-letter span across full quote", wjSpan != null)
         assertEquals(0, wjSpan!!.start)
         assertEquals(built.annotated.text.length, wjSpan.end)
     }
@@ -205,57 +209,171 @@ class EditorialTypographyAndSearchTest {
     }
 
     @Test
-    fun dropCapSmallCapsLeadInAppliesToSerifsAndSkipsAtkinson() {
-        val raw = "Simon Peter, a servant and apostle of Jesus Christ,"
-        val block = BlockEntity(
-            id = 3, bookId = 61, chapterNumber = 1, blockIndex = 1, style = "p",
-            text = raw, startVerse = 1, endVerse = 1, continuesFromPrevChapter = 0,
-            isHeading = 0, isParallelRef = 0, hasFootnotes = 0, hasCrossRefs = 0,
+    fun dropCapsOnlyApplyToNonPsalmChapterNumeralsNeverLettersOrPsalms() {
+        // Multi-chapter non-Psalm book with DROP style -> numeric drop cap on chapter openings
+        assertEquals(
+            ChapterMarkerMode.DROP_NUMERAL,
+            resolveChapterNumeralMode(
+                bookCode = "GEN",
+                chapterCount = 50,
+                continuesFromPrevChapter = false,
+                isFirstContentBlockOfChapter = true,
+                isContinuationSlice = false,
+                charSliceStart = 0,
+                chapterNumeralStyle = ChapterNumeralStyle.DROP,
+                allowDropNumerals = true,
+            ),
         )
-        val serif = ScriptureAnnotatedBuilder.buildBlockText(
-            block = block, segments = emptyList(), segmentCountByVerse = emptyMap(),
-            inlineSpans = emptyList(), highlights = emptyList(), palette = BsbPalettes.WarmCream,
-            fontChoice = FontChoice.LITERATA, redLetterEnabled = true, showVerseNumbers = false,
-            activeSelection = null, arrivalHighlightVerse = null,
-            omitLeadingChars = 1, leadInSmallCaps = true,
+        // Multi-chapter non-Psalm book degrades to MARGIN numeral in Large-Print mode or mid-sentence continuations
+        assertEquals(
+            ChapterMarkerMode.MARGIN_NUMERAL,
+            resolveChapterNumeralMode(
+                bookCode = "GEN",
+                chapterCount = 50,
+                continuesFromPrevChapter = false,
+                isFirstContentBlockOfChapter = true,
+                isContinuationSlice = false,
+                charSliceStart = 0,
+                chapterNumeralStyle = ChapterNumeralStyle.DROP,
+                allowDropNumerals = false,
+            ),
         )
-        val smcp = serif.annotated.spanStyles.firstOrNull { it.item.fontFeatureSettings == "smcp, kern, liga" }
-        assertTrue("Expected small-caps lead-in on Literata", smcp != null)
-        assertEquals("imon Peter", serif.annotated.text.substring(smcp!!.start, smcp.end))
-
-        val atk = ScriptureAnnotatedBuilder.buildBlockText(
-            block = block, segments = emptyList(), segmentCountByVerse = emptyMap(),
-            inlineSpans = emptyList(), highlights = emptyList(), palette = BsbPalettes.WarmCream,
-            fontChoice = FontChoice.ATKINSON_HYPERLEGIBLE, redLetterEnabled = true, showVerseNumbers = false,
-            activeSelection = null, arrivalHighlightVerse = null,
-            omitLeadingChars = 1, leadInSmallCaps = true,
+        assertEquals(
+            ChapterMarkerMode.MARGIN_NUMERAL,
+            resolveChapterNumeralMode(
+                bookCode = "ROM",
+                chapterCount = 16,
+                continuesFromPrevChapter = true,
+                isFirstContentBlockOfChapter = true,
+                isContinuationSlice = false,
+                charSliceStart = 0,
+                chapterNumeralStyle = ChapterNumeralStyle.DROP,
+                allowDropNumerals = true,
+            ),
         )
-        assertTrue("Atkinson should not emit smcp lead-in span", atk.annotated.spanStyles.none { it.item.fontFeatureSettings?.contains("smcp") == true })
+        // MARGIN style -> margin numeral (never drop numeral)
+        assertEquals(
+            ChapterMarkerMode.MARGIN_NUMERAL,
+            resolveChapterNumeralMode(
+                bookCode = "GEN",
+                chapterCount = 50,
+                continuesFromPrevChapter = false,
+                isFirstContentBlockOfChapter = true,
+                isContinuationSlice = false,
+                charSliceStart = 0,
+                chapterNumeralStyle = ChapterNumeralStyle.MARGIN,
+                allowDropNumerals = true,
+            ),
+        )
+        // Single-chapter books omit chapter numerals entirely
+        assertEquals(
+            ChapterMarkerMode.NONE,
+            resolveChapterNumeralMode(
+                bookCode = "JUD",
+                chapterCount = 1,
+                continuesFromPrevChapter = false,
+                isFirstContentBlockOfChapter = true,
+                isContinuationSlice = false,
+                charSliceStart = 0,
+                chapterNumeralStyle = ChapterNumeralStyle.DROP,
+                allowDropNumerals = true,
+            ),
+        )
+        // Psalms NEVER use drop numerals or margin numerals in any style
+        assertEquals(
+            ChapterMarkerMode.NONE,
+            resolveChapterNumeralMode(
+                bookCode = "PSA",
+                chapterCount = 150,
+                continuesFromPrevChapter = false,
+                isFirstContentBlockOfChapter = true,
+                isContinuationSlice = false,
+                charSliceStart = 0,
+                chapterNumeralStyle = ChapterNumeralStyle.DROP,
+                allowDropNumerals = true,
+            ),
+        )
+        assertEquals(
+            ChapterMarkerMode.NONE,
+            resolveChapterNumeralMode(
+                bookCode = "PSA",
+                chapterCount = 150,
+                continuesFromPrevChapter = false,
+                isFirstContentBlockOfChapter = true,
+                isContinuationSlice = false,
+                charSliceStart = 0,
+                chapterNumeralStyle = ChapterNumeralStyle.MARGIN,
+                allowDropNumerals = true,
+            ),
+        )
     }
 
     @Test
-    fun dynamicDropCapWrapLinesHandlesTightLeadingAndDescenders() {
-        assertEquals(2, computeDropCapWrapLines(useDropCap = true, lineHeightMultiplier = 1.58f, initialChar = "S"))
-        assertEquals(3, computeDropCapWrapLines(useDropCap = true, lineHeightMultiplier = 1.25f, initialChar = "S"))
-        assertEquals(3, computeDropCapWrapLines(useDropCap = true, lineHeightMultiplier = 1.58f, initialChar = "J"))
-        assertEquals(3, computeDropCapWrapLines(useDropCap = true, lineHeightMultiplier = 1.58f, initialChar = "Q"))
-        assertEquals(2, computeDropCapWrapLines(useDropCap = false, lineHeightMultiplier = 1.20f, initialChar = null))
+    fun psalmsIntroduceEachChapterWithSmallCapsHeadingInExactStructuralPosition() {
+        assertEquals("PSALM 1", formatPsalmChapterHeadingText(1))
+        assertEquals("PSALM 96", formatPsalmChapterHeadingText(96))
+        assertEquals("PSALM 150", formatPsalmChapterHeadingText(150))
+
+        fun blk(id: Int, ch: Int, style: String, text: String, sv: Int? = 1, heading: Int = if (style == "s1") 1 else 0) =
+            BlockEntity(
+                id = id, bookId = 19, chapterNumber = ch, blockIndex = id, style = style, text = text,
+                startVerse = sv, endVerse = sv, continuesFromPrevChapter = 0,
+                isHeading = heading, isParallelRef = if (style == "r") 1 else 0,
+                hasFootnotes = 0, hasCrossRefs = 0,
+            )
+
+        val psaBook = book("PSA", "Psalms", genre = "Poetry & Wisdom").copy(chapterCount = 150)
+        val genBook = book("GEN", "Genesis").copy(chapterCount = 50)
+
+        val allBlocks = listOf(
+            // Psalm 42 (Book II division + section heading + superscription + poem)
+            blk(10, 42, "ms", "BOOK II", sv = null),
+            blk(11, 42, "d", "Psalms 42–72", sv = null),
+            blk(12, 42, "s1", "As the Deer Pants for the Water", sv = 1),
+            blk(13, 42, "d", "For the choirmaster. A Maskil of the sons of Korah.", sv = 1),
+            blk(14, 42, "b", "", sv = 1),
+            blk(15, 42, "q1", "As the deer pants for streams of water,", sv = 1),
+            // Psalm 96 (no superscription)
+            blk(20, 96, "s1", "Sing to the LORD, All the Earth", sv = 1),
+            blk(21, 96, "r", "(1 Chronicles 16:23–36)", sv = null),
+            blk(22, 96, "q1", "Sing to the LORD a new song;", sv = 1),
+            // Psalm 119 (Hebrew acrostic)
+            blk(30, 119, "s1", "Your Word Is a Lamp to My Feet", sv = 1),
+            blk(31, 119, "qa", "א", sv = null),
+            blk(32, 119, "qa", "ALEPH", sv = null),
+            blk(33, 119, "b", "", sv = null),
+            blk(34, 119, "q1", "Blessed are those whose way is blameless,", sv = 1),
+        )
+
+        // Non-Psalm books never emit Psalm small-caps headings
+        assertTrue(psalmHeadingBlockIdsByChapter(genBook, allBlocks).isEmpty())
+
+        // With section headings hidden (default): heading attaches after BOOK II / Psalms 42-72,
+        // above Psalm 42's superscription, Psalm 96's q1, and Psalm 119's א acrostic
+        val visibleNoHeadings = allBlocks.filter { it.isParallelRef == 0 && it.isHeading == 0 }
+        val mapNoHeadings = psalmHeadingBlockIdsByChapter(psaBook, visibleNoHeadings)
+        assertEquals(13, mapNoHeadings[42])
+        assertEquals(22, mapNoHeadings[96])
+        assertEquals(31, mapNoHeadings[119])
+
+        // With section headings shown: heading attaches above s1 (still below BOOK II / Psalms 42-72)
+        val visibleWithHeadings = allBlocks.filter { it.isParallelRef == 0 }
+        val mapWithHeadings = psalmHeadingBlockIdsByChapter(psaBook, visibleWithHeadings)
+        assertEquals(12, mapWithHeadings[42])
+        assertEquals(20, mapWithHeadings[96])
+        assertEquals(30, mapWithHeadings[119])
     }
 
     @Test
-    fun continuousScrollExceptionMatchesPoetryWisdomAndLamentations() {
-        assertTrue(isContinuousScrollBook(book("JOB", "Job", genre = "Poetry & Wisdom")))
-        assertTrue(isContinuousScrollBook(book("PSA", "Psalms", genre = "Poetry & Wisdom")))
-        assertTrue(isContinuousScrollBook(book("PRO", "Proverbs", genre = "Poetry & Wisdom")))
-        assertTrue(isContinuousScrollBook(book("ECC", "Ecclesiastes", genre = "Poetry & Wisdom")))
-        assertTrue(isContinuousScrollBook(book("SNG", "Song of Solomon", genre = "Poetry & Wisdom")))
-        assertTrue(isContinuousScrollBook(book("LAM", "Lamentations", genre = "Major Prophets")))
-
-        assertFalse(isContinuousScrollBook(book("GEN", "Genesis", genre = "Law")))
-        assertFalse(isContinuousScrollBook(book("2PE", "2 Peter", genre = "General Epistles")))
-        assertFalse(isContinuousScrollBook(book("MAT", "Matthew", genre = "Gospels")))
-        assertFalse(isContinuousScrollBook(book("ROM", "Romans", genre = "Pauline Epistles")))
-        assertFalse(isContinuousScrollBook(book("ISA", "Isaiah", genre = "Major Prophets")))
+    fun paginationDefaultsToStandardEdgeTapsAndZonesEvaluateCleanly() {
+        assertEquals(PageTapMode.STANDARD, ReaderSettings().pageTapMode)
+        // Bezel dead zones return null
+        assertNull(evaluatePaginationTapZone(rootTapX = 8f, viewportRootLeft = 0f, viewportWidthPx = 400f, bezelDeadZonePx = 16f))
+        assertNull(evaluatePaginationTapZone(rootTapX = 392f, viewportRootLeft = 0f, viewportWidthPx = 400f, bezelDeadZonePx = 16f))
+        // Left & right edge zones turn pages (-1 / +1); center returns 0
+        assertEquals(-1, evaluatePaginationTapZone(rootTapX = 40f, viewportRootLeft = 0f, viewportWidthPx = 400f, bezelDeadZonePx = 16f))
+        assertEquals(0, evaluatePaginationTapZone(rootTapX = 200f, viewportRootLeft = 0f, viewportWidthPx = 400f, bezelDeadZonePx = 16f))
+        assertEquals(1, evaluatePaginationTapZone(rootTapX = 360f, viewportRootLeft = 0f, viewportWidthPx = 400f, bezelDeadZonePx = 16f))
     }
 
     @Test

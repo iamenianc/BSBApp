@@ -181,8 +181,8 @@ class BibleRepository(private val store: BibleSqliteStore) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val cacheMutex = Mutex()
-    private val bookCache = object : LinkedHashMap<Int, BookContent>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, BookContent>?): Boolean = size > 3
+    private val bookCache = object : LinkedHashMap<Int, BookContent>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, BookContent>?): Boolean = size > 6
     }
 
     @Volatile

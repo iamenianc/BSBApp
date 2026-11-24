@@ -19,12 +19,16 @@ See [docs/tech-stack.md](docs/tech-stack.md) for the full architecture, data pip
 
 ## Repository Contents
 
+- `AGENTS.md` — Concise repository orientation and workflow guide for coding agents
 - `bsb_usx.zip` — USX 3.1 source data for the Berean Standard Bible (BSB)
-- `docs/tech-stack.md` — Selected tech stack and architecture documentation
-- `docs/usx-reference/` — Official USX format reference documentation and RELAX NG schemas
+- `tools/` — `build_bible_db.py` (USX → `assets/bsb.db.gzip` compiler) and `verify_bible_db.py` (integrity & FTS5 suite)
+- `app/` — Android app source (`com.bsbapp`), bundled `assets/bsb.db.gzip`, fonts/OFL licenses, and unit/instrumented tests
+- `docs/reading-design-rules.md` — Authoritative typography, USX genre rendering, accessibility, and offline UX rules
+- `docs/tech-stack.md` — Implemented tech stack, storage architecture, and project layout
+- `docs/usx-reference/` — Official USX 3.1 format reference documentation and RELAX NG schemas
 
 ## Deployment
 
 - **Deploy folder:** `G:\My Drive\myApps`
 
-Build the Android APK and copy it to `G:\My Drive\myApps` for distribution and installation on Android devices.
+Run `./gradlew deployReleaseApk` to build the release APK (`assembleRelease`) and copy it to `G:\My Drive\myApps\BSBApp.apk` for distribution and installation on Android devices.

@@ -107,7 +107,6 @@ import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingMode
 import com.bsbapp.data.prefs.ReadingTheme
 import com.bsbapp.data.repository.CrossRefPreview
-import com.bsbapp.data.user.RibbonEntity
 import com.bsbapp.ui.theme.BsbFonts
 import com.bsbapp.ui.theme.BsbPalettes
 import com.bsbapp.ui.theme.EditorialIcons
@@ -854,8 +853,8 @@ fun ReaderBottomDock(
                 modifier = Modifier.weight(1.35f),
             )
             DockActionButton(
-                icon = EditorialIcons.Ribbon,
-                label = "Ribbons",
+                icon = EditorialIcons.Bookmark,
+                label = "Archive",
                 fontFamily = fontFamily,
                 onClick = onOpenLibrary,
                 modifier = Modifier.weight(1f),
@@ -931,13 +930,11 @@ private sealed interface BottomStatusState {
 fun CoordinatedBottomStatusSlot(
     transientMessage: String?,
     versePeek: VersePeekCue?,
-    ribbons: List<RibbonEntity>,
     fontChoice: FontChoice,
     isNarrowScreen: Boolean,
     onOpenPicker: () -> Unit,
     onOpenReferences: (VersePeekCue) -> Unit,
     onAddNote: () -> Unit,
-    onDropRibbon: (RibbonEntity, VersePeekCue) -> Unit,
     onSummonChrome: () -> Unit,
     pendingUndo: ReaderUndoAction? = null,
     onUndoDelete: () -> Unit = {},
@@ -1032,13 +1029,11 @@ fun CoordinatedBottomStatusSlot(
             is BottomStatusState.Peek -> {
                 VersePeekPill(
                     peek = target.cue,
-                    ribbons = ribbons,
                     fontChoice = fontChoice,
                     isNarrowScreen = isNarrowScreen,
                     onOpenPicker = onOpenPicker,
                     onOpenReferences = { onOpenReferences(target.cue) },
                     onAddNote = onAddNote,
-                    onDropRibbon = { r -> onDropRibbon(r, target.cue) },
                 )
             }
         }
@@ -1055,20 +1050,16 @@ fun CoordinatedBottomStatusSlot(
 @Composable
 fun VersePeekPill(
     peek: VersePeekCue,
-    ribbons: List<RibbonEntity>,
     fontChoice: FontChoice,
     isNarrowScreen: Boolean,
     onOpenPicker: () -> Unit,
     onOpenReferences: () -> Unit,
     onAddNote: () -> Unit,
-    onDropRibbon: (RibbonEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBsbPalette.current
     val fontFamily = BsbFonts.forChoice(fontChoice)
-    val instantCut = LocalInstantCutMotion.current
     val hasRefs = peek.footnoteCount > 0 || peek.crossRefCount > 0
-    var showRibbonStrip by remember(peek.blockId, peek.verseNumber) { mutableStateOf(false) }
 
     val coordinateText = if (isNarrowScreen) peek.shortCoordinateLabel else peek.coordinateLabel
 
@@ -1077,46 +1068,6 @@ fun VersePeekPill(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AnimatedVisibility(
-            visible = showRibbonStrip && ribbons.isNotEmpty(),
-            enter = if (instantCut) EnterTransition.None else fadeIn(tween(150)) + slideInVertically(tween(160)) { it / 3 },
-            exit = if (instantCut) ExitTransition.None else fadeOut(tween(120)),
-        ) {
-            FlowRow(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(palette.surface)
-                    .border(1.dp, palette.hairline, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ribbons.forEach { ribbon ->
-                    val rColor = palette.ribbonColor(ribbon.colorKey)
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.paper)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
-                            .clickable {
-                                showRibbonStrip = false
-                                onDropRibbon(ribbon)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(rColor))
-                        BasicText(
-                            text = ribbon.name,
-                            style = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, color = palette.ink),
-                        )
-                    }
-                }
-            }
-        }
-
         // Main non-scrolling cohesive pill
         FlowRow(
             modifier = Modifier
@@ -1175,37 +1126,6 @@ fun VersePeekPill(
                             fontSize = 12.sp,
                             color = palette.accent,
                             fontWeight = FontWeight.SemiBold,
-                        ),
-                    )
-                }
-            }
-
-            if (ribbons.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 44.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (showRibbonStrip) palette.accentSubtle else palette.paper.copy(alpha = 0.72f))
-                        .clickable {
-                            if (ribbons.size == 1) onDropRibbon(ribbons.first()) else showRibbonStrip = !showRibbonStrip
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = EditorialIcons.Ribbon,
-                        contentDescription = "Drop ribbon here",
-                        tint = if (showRibbonStrip) palette.accent else palette.inkSecondary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    BasicText(
-                        text = "Ribbon",
-                        maxLines = 1,
-                        style = TextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = 12.sp,
-                            color = if (showRibbonStrip) palette.accent else palette.inkSecondary,
                         ),
                     )
                 }

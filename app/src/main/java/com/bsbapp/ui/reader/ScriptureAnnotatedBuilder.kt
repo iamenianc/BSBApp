@@ -54,8 +54,7 @@ object ScriptureAnnotatedBuilder {
     /**
      * Builds a book-grade AnnotatedString for a full block or mid-paragraph page slice [sliceStart..sliceEnd).
      *
-     * - Supports multi-character drop-cap omission [omitLeadingChars] (e.g. "I" = 1, "“B" = 2)
-     *   without shifting `nd` (LORD/GOD small caps) or `wj` (red-letter) offsets by a character.
+     * - Preserves exact raw-to-rendered offsets for `nd` (LORD/GOD small caps) and `wj` (red-letter) spans.
      * - Automatic Frank Ruhl Libre Hebrew fallback for א-ת.
      * - Update-safe highlights with multi-bar margin span tracking.
      * - Exposes exact rendered selection bounds for on-canvas start/end selection terminal markers.
@@ -72,20 +71,13 @@ object ScriptureAnnotatedBuilder {
         showVerseNumbers: Boolean,
         activeSelection: ActiveWordSelection?,
         arrivalHighlightVerse: Pair<Int, Int>?,
-        omitLeadingChars: Int = 0,
         sliceStart: Int = 0,
         sliceEnd: Int = block.text.length,
         segmentWordOffset: (VerseSegmentEntity) -> Int = { 0 },
-        leadInSmallCaps: Boolean = false,
     ): BuiltBlockText {
         val raw = block.text
         val clampedStart = sliceStart.coerceIn(0, raw.length)
         val clampedEnd = sliceEnd.coerceIn(clampedStart, raw.length)
-        val effectiveStart = if (clampedStart == 0 && omitLeadingChars > 0) {
-            (clampedStart + omitLeadingChars).coerceIn(clampedStart, clampedEnd)
-        } else {
-            clampedStart
-        }
 
         val verseStarts = if (showVerseNumbers && segments.isNotEmpty()) {
             segments.associateBy { it.startChar }
@@ -94,17 +86,17 @@ object ScriptureAnnotatedBuilder {
         }
 
         val rawToRendered = IntArray(raw.length + 1)
-        val renderedToRawList = ArrayList<Int>((clampedEnd - effectiveStart).coerceAtLeast(0) + 16)
+        val renderedToRawList = ArrayList<Int>((clampedEnd - clampedStart).coerceAtLeast(0) + 16)
         val marginBars = ArrayList<MarginBarSpan>()
         var selMinRendered = Int.MAX_VALUE
         var selMaxRendered = -1
 
         val annotated = buildAnnotatedString {
             var rIdx = 0
-            for (i in 0 until effectiveStart) {
+            for (i in 0 until clampedStart) {
                 rawToRendered[i] = 0
             }
-            for (i in effectiveStart until clampedEnd) {
+            for (i in clampedStart until clampedEnd) {
                 val seg = verseStarts[i]
                 if (seg != null && seg.segmentIndex == 0) {
                     val label = "${seg.verseNumber}\u00A0"
@@ -136,14 +128,13 @@ object ScriptureAnnotatedBuilder {
 
             val totalRendered = length
             fun mapPos(rawIdx: Int): Int =
-                rawToRendered[rawIdx.coerceIn(effectiveStart, clampedEnd)].coerceIn(0, totalRendered)
+                rawToRendered[rawIdx.coerceIn(clampedStart, clampedEnd)].coerceIn(0, totalRendered)
 
             // 1. USX inline spans: wj, nd (LORD/GOD true small caps), add/tl/qs
-            // Exact mapping using raw indices so omitLeadingChars (1 or 2) NEVER shifts spans by a character!
             val supportsSmcp = BsbFonts.supportsSmallCapsFeature(fontChoice)
             for (span in inlineSpans) {
-                if (span.endChar <= effectiveStart || span.startChar >= clampedEnd) continue
-                val clampedSpanStart = maxOf(span.startChar, effectiveStart)
+                if (span.endChar <= clampedStart || span.startChar >= clampedEnd) continue
+                val clampedSpanStart = maxOf(span.startChar, clampedStart)
                 val clampedSpanEnd = minOf(span.endChar, clampedEnd)
                 val s = mapPos(clampedSpanStart)
                 val e = mapPos(clampedSpanEnd)
@@ -153,11 +144,11 @@ object ScriptureAnnotatedBuilder {
                         addStyle(SpanStyle(color = palette.accent), s, e)
                     }
                     "nd" -> {
-                        // First letter of LORD/GOD stays full cap ONLY if it was NOT consumed by the drop cap
-                        val tailRawStart = if (span.startChar >= effectiveStart) {
+                        // First letter of LORD/GOD stays full cap unless a mid-paragraph slice starts mid-span
+                        val tailRawStart = if (span.startChar >= clampedStart) {
                             (span.startChar + 1).coerceAtMost(clampedSpanEnd)
                         } else {
-                            effectiveStart
+                            clampedStart
                         }
                         val tailStart = mapPos(tailRawStart)
                         if (e > tailStart) {
@@ -191,61 +182,9 @@ object ScriptureAnnotatedBuilder {
                 }
             }
 
-            // 1b. Classical small-caps 2-3 word lead-in immediately following a serif Drop Cap
-            if (leadInSmallCaps && supportsSmcp && clampedStart == 0 && effectiveStart < clampedEnd) {
-                val maxLeadRaw = (effectiveStart + 24).coerceAtMost(clampedEnd)
-                var wordsSeen = 0
-                var inWord = false
-                var leadRawEnd = effectiveStart
-                for (i in effectiveStart until maxLeadRaw) {
-                    val ch = raw[i]
-                    if (ch in ".,;:!?—–”)\n") {
-                        break
-                    }
-                    if (ch.isWhitespace()) {
-                        if (inWord) {
-                            wordsSeen++
-                            inWord = false
-                            if (wordsSeen >= 3) break
-                        }
-                    } else {
-                        inWord = true
-                    }
-                    leadRawEnd = i + 1
-                }
-                while (leadRawEnd > effectiveStart && raw[leadRawEnd - 1].isWhitespace()) {
-                    leadRawEnd--
-                }
-                if (leadRawEnd > effectiveStart) {
-                    // Split around any `nd` spans so LORD/GOD retains its own c2sc styling cleanly
-                    val ndRanges = inlineSpans
-                        .filter { it.style == "nd" && it.endChar > effectiveStart && it.startChar < leadRawEnd }
-                        .sortedBy { it.startChar }
-                    var cursor = effectiveStart
-                    val leadStyle = SpanStyle(
-                        fontFeatureSettings = BsbFonts.smallCapsFeatureSettings(fontChoice),
-                        letterSpacing = 0.04.em,
-                    )
-                    for (nd in ndRanges) {
-                        val segEnd = nd.startChar.coerceIn(cursor, leadRawEnd)
-                        if (segEnd > cursor) {
-                            val rs = mapPos(cursor)
-                            val re = mapPos(segEnd)
-                            if (re > rs) addStyle(leadStyle, rs, re)
-                        }
-                        cursor = nd.endChar.coerceAtLeast(cursor)
-                    }
-                    if (cursor < leadRawEnd) {
-                        val rs = mapPos(cursor)
-                        val re = mapPos(leadRawEnd)
-                        if (re > rs) addStyle(leadStyle, rs, re)
-                    }
-                }
-            }
-
             // 2. Automatic matching Hebrew serif fallback (Frank Ruhl Libre) for א-ת (Rule 1)
             var hebStart = -1
-            for (i in effectiveStart until clampedEnd) {
+            for (i in clampedStart until clampedEnd) {
                 val ch = raw[i]
                 val isHebrew = ch in '\u0590'..'\u05FF'
                 if (isHebrew && hebStart < 0) {
@@ -310,8 +249,8 @@ object ScriptureAnnotatedBuilder {
 
                         val absStart = (seg.startChar + localRange.first).coerceIn(0, raw.length)
                         val absEnd = (seg.startChar + localRange.last + 1).coerceIn(absStart, raw.length)
-                        if (absEnd <= effectiveStart || absStart >= clampedEnd) continue
-                        val rs = mapPos(maxOf(absStart, effectiveStart))
+                        if (absEnd <= clampedStart || absStart >= clampedEnd) continue
+                        val rs = mapPos(maxOf(absStart, clampedStart))
                         val re = mapPos(minOf(absEnd, clampedEnd))
                         if (re <= rs) continue
 
@@ -352,8 +291,8 @@ object ScriptureAnnotatedBuilder {
             ) {
                 for (seg in segments) {
                     if (seg.verseNumber == arrivalHighlightVerse.second) {
-                        if (seg.endChar <= effectiveStart || seg.startChar >= clampedEnd) continue
-                        val s = mapPos(maxOf(seg.startChar, effectiveStart))
+                        if (seg.endChar <= clampedStart || seg.startChar >= clampedEnd) continue
+                        val s = mapPos(maxOf(seg.startChar, clampedStart))
                         val e = mapPos(minOf(seg.endChar, clampedEnd))
                         if (e > s) {
                             addStyle(
@@ -378,8 +317,8 @@ object ScriptureAnnotatedBuilder {
                 ) {
                     val rawS = activeSelection.singleBlockRawRange.first
                     val rawE = activeSelection.singleBlockRawRange.last + 1
-                    if (rawE > effectiveStart && rawS < clampedEnd) {
-                        val s = mapPos(maxOf(rawS, effectiveStart))
+                    if (rawE > clampedStart && rawS < clampedEnd) {
+                        val s = mapPos(maxOf(rawS, clampedStart))
                         val e = mapPos(minOf(rawE, clampedEnd))
                         if (e > s) {
                             addStyle(SpanStyle(background = palette.selectionBg), s, e)
@@ -407,8 +346,8 @@ object ScriptureAnnotatedBuilder {
                             val localE = (activeSelection.endWordIdx - segWordStart).coerceIn(localS, segTokens.lastIndex)
                             val rawS = seg.startChar + segTokens[localS].startChar
                             val rawE = seg.startChar + segTokens[localE].endChar
-                            if (rawE > effectiveStart && rawS < clampedEnd) {
-                                val s = mapPos(maxOf(rawS, effectiveStart))
+                            if (rawE > clampedStart && rawS < clampedEnd) {
+                                val s = mapPos(maxOf(rawS, clampedStart))
                                 val e = mapPos(minOf(rawE, clampedEnd))
                                 if (e > s) {
                                     addStyle(SpanStyle(background = palette.selectionBg), s, e)
@@ -421,8 +360,8 @@ object ScriptureAnnotatedBuilder {
                 } else if (activeSelection.isMultiVerseOrWholeVerse && segments.isNotEmpty()) {
                     for (seg in segments) {
                         if (seg.verseNumber in activeSelection.startVerse..activeSelection.endVerse) {
-                            if (seg.endChar <= effectiveStart || seg.startChar >= clampedEnd) continue
-                            val s = mapPos(maxOf(seg.startChar, effectiveStart))
+                            if (seg.endChar <= clampedStart || seg.startChar >= clampedEnd) continue
+                            val s = mapPos(maxOf(seg.startChar, clampedStart))
                             val e = mapPos(minOf(seg.endChar, clampedEnd))
                             if (e > s) {
                                 addStyle(SpanStyle(background = palette.selectionBg), s, e)

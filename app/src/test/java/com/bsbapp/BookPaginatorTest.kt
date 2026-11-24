@@ -5,6 +5,7 @@ import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
 import com.bsbapp.data.bible.VerseId
 import com.bsbapp.data.bible.VerseSegmentEntity
+import com.bsbapp.data.prefs.ChapterNumeralStyle
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.repository.BookContent
 import com.bsbapp.data.user.NoteEntity
@@ -27,7 +28,7 @@ class BookPaginatorTest {
         baselineStepDp = (19f * 1.58f).dp,
         isLargePrintMode = false,
         allowJustification = true,
-        allowDropCaps = true,
+        allowDropNumerals = true,
         allowTwoPageSpread = false,
         maxMeasureDp = 520.dp,
     )
@@ -285,5 +286,55 @@ class BookPaginatorTest {
         // Cross-page precedingBlock preserves the s1 heading before block 3
         val blk3Slice = res.pages.flatMap { it.slices }.first { it.block.id == 3 }
         assertEquals("s1", blk3Slice.precedingBlock?.style)
+
+        // findAnchoredPageIndex resolves exact slice page when re-anchoring after background refinement
+        assertEquals(0, BookPaginator.findAnchoredPageIndex(res.pages, anchorBlockId = 1, anchorCharOffset = 0))
+        assertEquals(res.anchoredPageIndex, BookPaginator.findAnchoredPageIndex(res.pages, anchorBlockId = 1, anchorCharOffset = verseText.length * 6))
+        assertEquals(res.pages.lastIndex, BookPaginator.findAnchoredPageIndex(res.pages, anchorBlockId = 3, anchorCharOffset = 0))
+    }
+
+    @Test
+    fun psalmsPaginationIgnoresDropNumeralStyleAndReservesSmallCapsHeadingHeight() {
+        val multiChapterBlocks = (1..24).map { ch ->
+            block(
+                id = ch,
+                chapter = ch,
+                style = "q1",
+                text = "Sing to the LORD a new song; sing to the LORD, all the earth.",
+                startVerse = 1,
+                endVerse = 1,
+            )
+        }
+        val psaContent = syntheticBook(multiChapterBlocks)
+        val marginSettings = ReaderSettings(showSectionHeadings = false, chapterNumeralStyle = ChapterNumeralStyle.MARGIN)
+        val dropSettings = ReaderSettings(showSectionHeadings = false, chapterNumeralStyle = ChapterNumeralStyle.DROP)
+        val cal = BookPaginator.defaultCalibratedMetrics(psaContent.book, marginSettings, defaultMetrics)
+
+        val psaMargin = BookPaginator.paginateFullBookSync(
+            content = psaContent, settings = marginSettings, metrics = defaultMetrics, calibrated = cal,
+            bookNotes = emptyList(), expandedNoteIds = emptySet(),
+            columnWidthDp = 340f, pageHeightDp = 440f, narrowPortrait = true, anchorBlockId = 1,
+        )
+        val psaDrop = BookPaginator.paginateFullBookSync(
+            content = psaContent, settings = dropSettings, metrics = defaultMetrics, calibrated = cal,
+            bookNotes = emptyList(), expandedNoteIds = emptySet(),
+            columnWidthDp = 340f, pageHeightDp = 440f, narrowPortrait = true, anchorBlockId = 1,
+        )
+
+        // Psalms never use drop numerals, so MARGIN vs DROP chapter numeral setting produces identical pagination
+        assertEquals(psaMargin.pages.size, psaDrop.pages.size)
+
+        // Small-caps PSALM X headings reserve vertical space per Psalm chapter (more pages than a single chapter)
+        val singleChapterBlocks = multiChapterBlocks.map { it.copy(chapterNumber = 1) }
+        val singleChPsa = syntheticBook(singleChapterBlocks)
+        val singleRes = BookPaginator.paginateFullBookSync(
+            content = singleChPsa, settings = marginSettings, metrics = defaultMetrics, calibrated = cal,
+            bookNotes = emptyList(), expandedNoteIds = emptySet(),
+            columnWidthDp = 340f, pageHeightDp = 440f, narrowPortrait = true, anchorBlockId = 1,
+        )
+        assertTrue(
+            "Expected 24 Psalms with PSALM X headings (${psaMargin.pages.size} pages) to require more pages than 1 chapter (${singleRes.pages.size} pages)",
+            psaMargin.pages.size > singleRes.pages.size,
+        )
     }
 }
