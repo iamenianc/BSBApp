@@ -68,6 +68,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -95,6 +97,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -116,6 +119,7 @@ import com.bsbapp.ui.theme.BsbFonts
 import com.bsbapp.ui.theme.LocalBsbPalette
 import com.bsbapp.ui.theme.LocalInstantCutMotion
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -1688,32 +1692,100 @@ private fun PaginatedReaderCanvas(
         psalmHeadingBlockIdsByChapter(bookContent.book, visible)
     }
     val pageStep = if (isTwoPageSpread) 2 else 1
+    val dragOffsetX = remember { Animatable(0f) }
+    var slideWidthPx by remember { mutableFloatStateOf(0f) }
+    var activeTurnJob by remember { mutableStateOf<Job?>(null) }
+    var pendingTurnTargetIdx by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(paginationKey) {
+        activeTurnJob?.cancel()
+        activeTurnJob = null
+        pendingTurnTargetIdx = null
+        dragOffsetX.snapTo(0f)
+    }
+
+    fun commitPageTurn(targetIdx: Int) {
+        val pages = paginated.pages
+        val targetPage = pages.getOrNull(targetIdx) ?: return
+        currentPageIdx = targetIdx
+        val firstSlice = targetPage.slices.firstOrNull()
+        viewModel.onReadingPositionChanged(
+            chapterNumber = targetPage.startChapter,
+            verseNumber = targetPage.startVerse,
+            blockId = firstSlice?.block?.id ?: 0,
+            scrollFraction = 0f,
+            dissolveChrome = true,
+            charOffset = firstSlice?.charStart ?: 0,
+        )
+    }
+
+    fun settleInFlightTurn() {
+        if (activeTurnJob?.isActive == true) {
+            activeTurnJob?.cancel()
+            activeTurnJob = null
+            val pending = pendingTurnTargetIdx
+            pendingTurnTargetIdx = null
+            if (pending != null && pending in paginated.pages.indices) {
+                commitPageTurn(pending)
+            }
+            scope.launch { dragOffsetX.snapTo(0f) }
+        }
+    }
 
     fun turnPage(delta: Int) {
         onTouchActivity()
+        settleInFlightTurn()
         val pages = paginated.pages
         if (pages.isEmpty()) return
         val next = currentPageIdx + delta * pageStep
         when {
-            next < 0 -> if (paginated.isFullBookComplete) viewModel.navigateAdjacentBook(-1, openAtBookEnd = true)
-            next >= pages.size -> if (paginated.isFullBookComplete) viewModel.navigateAdjacentBook(1)
+            next < 0 -> {
+                if (paginated.isFullBookComplete) viewModel.navigateAdjacentBook(-1, openAtBookEnd = true)
+                scope.launch {
+                    if (instantCut) dragOffsetX.snapTo(0f)
+                    else dragOffsetX.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+                }
+            }
+            next >= pages.size -> {
+                if (paginated.isFullBookComplete) viewModel.navigateAdjacentBook(1)
+                scope.launch {
+                    if (instantCut) dragOffsetX.snapTo(0f)
+                    else dragOffsetX.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+                }
+            }
             else -> {
-                currentPageIdx = next
-                val targetPage = pages[next]
-                val firstSlice = targetPage.slices.firstOrNull()
-                viewModel.onReadingPositionChanged(
-                    chapterNumber = targetPage.startChapter,
-                    verseNumber = targetPage.startVerse,
-                    blockId = firstSlice?.block?.id ?: 0,
-                    scrollFraction = 0f,
-                    dissolveChrome = true,
-                    charOffset = firstSlice?.charStart ?: 0,
-                )
+                val widthPx = slideWidthPx
+                if (instantCut || widthPx <= 0f) {
+                    commitPageTurn(next)
+                    scope.launch { dragOffsetX.snapTo(0f) }
+                } else {
+                    val targetX = -delta * widthPx
+                    pendingTurnTargetIdx = next
+                    activeTurnJob = scope.launch {
+                        try {
+                            val remainingFraction = (abs(targetX - dragOffsetX.value) / widthPx).coerceIn(0.25f, 1f)
+                            val durationMs = (220f * remainingFraction).roundToInt().coerceIn(110, 240)
+                            dragOffsetX.animateTo(
+                                targetValue = targetX,
+                                animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+                            )
+                            pendingTurnTargetIdx = null
+                            commitPageTurn(next)
+                            dragOffsetX.snapTo(0f)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        }
+                    }
+                }
             }
         }
     }
 
     val latestTurnPage by rememberUpdatedState { delta: Int -> turnPage(delta) }
+    val latestSettleInFlightTurn by rememberUpdatedState { settleInFlightTurn() }
+    val latestCanSlideNext by rememberUpdatedState(currentPageIdx + pageStep < paginated.pages.size)
+    val latestCanSlidePrev by rememberUpdatedState(currentPageIdx - pageStep >= 0)
+    val latestSlideWidthPx by rememberUpdatedState(slideWidthPx)
     val latestPageTapMode by rememberUpdatedState(uiState.settings.pageTapMode)
     val latestHasActiveSelection by rememberUpdatedState(uiState.activeSelection != null)
     val latestHasOpenOverlay by rememberUpdatedState(
@@ -1746,7 +1818,6 @@ private fun PaginatedReaderCanvas(
         }
     }
 
-    val dragOffsetX = remember { Animatable(0f) }
     var tapViewport by remember { mutableStateOf(PaginatedTapViewport()) }
     val latestTapViewport by rememberUpdatedState(tapViewport)
 
@@ -1774,7 +1845,9 @@ private fun PaginatedReaderCanvas(
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
                     val downPos = down.position
-                    val maxFollowPx = size.width.toFloat().coerceAtLeast(200f) * 0.42f
+                    val viewportW = latestSlideWidthPx.takeIf { it > 0f } ?: size.width.toFloat().coerceAtLeast(200f)
+                    val minDragX = if (latestCanSlideNext) -viewportW else -(viewportW * 0.35f)
+                    val maxDragX = if (latestCanSlidePrev) viewportW else (viewportW * 0.35f)
                     var isDraggingHorizontally = false
                     var totalDragX = 0f
                     var wasConsumedByChild = false
@@ -1801,12 +1874,13 @@ private fun PaginatedReaderCanvas(
                         if (!isDraggingHorizontally) {
                             if (abs(totalDelta.x) > touchSlop && abs(totalDelta.x) > abs(totalDelta.y) * 1.1f) {
                                 isDraggingHorizontally = true
+                                latestSettleInFlightTurn()
                                 change.consume()
                                 totalDragX = totalDelta.x
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 if (!instantCut) {
                                     scope.launch {
-                                        dragOffsetX.snapTo(totalDragX.coerceIn(-maxFollowPx, maxFollowPx))
+                                        dragOffsetX.snapTo(totalDragX.coerceIn(minDragX, maxDragX))
                                     }
                                 }
                             } else if (abs(totalDelta.y) > touchSlop * 1.5f) {
@@ -1817,7 +1891,7 @@ private fun PaginatedReaderCanvas(
                             totalDragX += delta.x
                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                             if (!instantCut) {
-                                val clamped = (dragOffsetX.value + delta.x).coerceIn(-maxFollowPx, maxFollowPx)
+                                val clamped = totalDragX.coerceIn(minDragX, maxDragX)
                                 scope.launch { dragOffsetX.snapTo(clamped) }
                             }
                         }
@@ -1832,10 +1906,11 @@ private fun PaginatedReaderCanvas(
                         }
                         if (delta != 0) {
                             latestTurnPage(delta)
-                        }
-                        scope.launch {
-                            if (instantCut) dragOffsetX.snapTo(0f)
-                            else dragOffsetX.animateTo(0f, tween(150))
+                        } else {
+                            scope.launch {
+                                if (instantCut) dragOffsetX.snapTo(0f)
+                                else dragOffsetX.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
+                            }
                         }
                     } else if (!wasConsumedByChild && upPos != null && (upPos - downPos).getDistance() <= touchSlop) {
                         onTouchActivity()
@@ -1866,9 +1941,222 @@ private fun PaginatedReaderCanvas(
             }
     ) {
         val leftPage = paginated.pages.getOrNull(currentPageIdx)
-        val rightPage = if (isTwoPageSpread) paginated.pages.getOrNull(currentPageIdx + 1) else null
         val totalPages = paginated.pages.size
         val chromeActive = uiState.chromeVisible && uiState.activeSelection == null && !uiState.displaySheetVisible
+        val offsetX = if (instantCut) 0f else dragOffsetX.value
+        val incomingPageIdx = when {
+            offsetX < -0.5f -> currentPageIdx + pageStep
+            offsetX > 0.5f -> currentPageIdx - pageStep
+            else -> -1
+        }
+        val hasIncomingPage = !instantCut && slideWidthPx > 0f && incomingPageIdx in paginated.pages.indices
+        val incomingOffsetX = if (offsetX < 0f) offsetX + slideWidthPx else offsetX - slideWidthPx
+
+        @Composable
+        fun SinglePageSlideContent(pageIdx: Int, modifier: Modifier) {
+            val page = paginated.pages.getOrNull(pageIdx)
+            Column(modifier = modifier) {
+                if (page != null) {
+                    PageColumnContent(
+                        page = page,
+                        bookContent = bookContent,
+                        uiState = uiState,
+                        metrics = metrics,
+                        narrowPortrait = narrowPortrait,
+                        allowLeftEdgeTap = allowEdgeTaps,
+                        allowRightEdgeTap = allowEdgeTaps,
+                        paginatedViewport = tapViewport,
+                        layoutRegistry = layoutRegistry,
+                        firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
+                        psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
+                        onTouchActivity = onTouchActivity,
+                        onTurnPage = stableEdgeTurnCallback,
+                        viewModel = viewModel,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalMargin),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+
+                // Dedicated foot margin + non-redundant exact verse span & page folio
+                Spacer(Modifier.height(footMarginDp * 0.55f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = folioHeightDp)
+                        .padding(horizontal = horizontalMargin + (if (narrowPortrait) 20.dp else 26.dp)),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        text = page?.formatVerseRange().orEmpty(),
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
+                    )
+                    BasicText(
+                        text = if (paginated.isFullBookComplete && totalPages > 0) "${pageIdx + 1} / $totalPages" else "",
+                        style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
+                    )
+                }
+                Spacer(Modifier.height(footMarginDp * 0.45f))
+            }
+        }
+
+        @Composable
+        fun TwoPageSpreadSlideContent(basePageIdx: Int, modifier: Modifier) {
+            val spreadLeft = paginated.pages.getOrNull(basePageIdx)
+            val spreadRight = paginated.pages.getOrNull(basePageIdx + 1)
+            Row(modifier = modifier) {
+                // VERSO (Left Book Page): wider outer-left margin, tighter inner spine margin
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(start = spreadOuterMargin, end = spreadInnerMargin),
+                ) {
+                    UnifiedReaderHeader(
+                        bookName = bookContent.book.name,
+                        chapterNumber = spreadLeft?.startChapter ?: uiState.currentChapter,
+                        chromeVisible = chromeActive,
+                        returnPoint = null,
+                        fontChoice = uiState.settings.fontChoice,
+                        horizontalPadding = 26.dp,
+                        onOpenPicker = onOpenPicker,
+                        onReturnClick = {},
+                        onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
+                        rightLocatorText = null,
+                        suppressBookTitleInIdle = spreadLeft?.showBookHeader == true,
+                        onMeasuredHeightDp = { h ->
+                            if (basePageIdx == currentPageIdx && !chromeActive && h > 36.dp) measuredHeaderHeightDp = h
+                        },
+                    )
+                    if (spreadLeft != null) {
+                        PageColumnContent(
+                            page = spreadLeft,
+                            bookContent = bookContent,
+                            uiState = uiState,
+                            metrics = metrics,
+                            narrowPortrait = false,
+                            allowLeftEdgeTap = allowEdgeTaps,
+                            allowRightEdgeTap = false,
+                            paginatedViewport = tapViewport,
+                            layoutRegistry = layoutRegistry,
+                            firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
+                            psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
+                            onTouchActivity = onTouchActivity,
+                            onTurnPage = stableEdgeTurnCallback,
+                            viewModel = viewModel,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(footMarginDp * 0.55f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = folioHeightDp)
+                            .padding(horizontal = 26.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BasicText(
+                            text = if (paginated.isFullBookComplete && totalPages > 0) "${basePageIdx + 1}" else "",
+                            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
+                        )
+                        BasicText(
+                            text = spreadLeft?.formatVerseRange().orEmpty(),
+                            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
+                        )
+                    }
+                    Spacer(Modifier.height(footMarginDp * 0.45f))
+                }
+
+                // Refined archival center book spine shadow
+                Box(
+                    modifier = Modifier
+                        .width(spineW)
+                        .fillMaxHeight()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.0f to Color.Transparent,
+                                0.35f to palette.spineShadow.copy(alpha = palette.spineShadow.alpha * 0.45f),
+                                0.5f to palette.spineShadow,
+                                0.65f to palette.spineShadow.copy(alpha = palette.spineShadow.alpha * 0.45f),
+                                1.0f to Color.Transparent,
+                            )
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.width(0.75.dp).fillMaxHeight().background(palette.hairline.copy(alpha = 0.55f)))
+                }
+
+                // RECTO (Right Book Page): tighter inner spine margin, wider outer-right margin
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(start = spreadInnerMargin, end = spreadOuterMargin),
+                ) {
+                    UnifiedReaderHeader(
+                        bookName = bookContent.book.name,
+                        chapterNumber = spreadRight?.startChapter ?: spreadLeft?.endChapter ?: uiState.currentChapter,
+                        chromeVisible = chromeActive,
+                        returnPoint = uiState.returnPoint,
+                        fontChoice = uiState.settings.fontChoice,
+                        horizontalPadding = 26.dp,
+                        onOpenPicker = onOpenPicker,
+                        onReturnClick = { viewModel.returnToPreviousLocation() },
+                        onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
+                        rightLocatorText = spreadRight?.formatVerseRange(),
+                        suppressBookTitleInIdle = true, // Verso shows book title; Recto shows verse span!
+                    )
+                    if (spreadRight != null) {
+                        PageColumnContent(
+                            page = spreadRight,
+                            bookContent = bookContent,
+                            uiState = uiState,
+                            metrics = metrics,
+                            narrowPortrait = false,
+                            allowLeftEdgeTap = false,
+                            allowRightEdgeTap = allowEdgeTaps,
+                            paginatedViewport = tapViewport,
+                            layoutRegistry = layoutRegistry,
+                            firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
+                            psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
+                            onTouchActivity = onTouchActivity,
+                            onTurnPage = stableEdgeTurnCallback,
+                            viewModel = viewModel,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(footMarginDp * 0.55f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = folioHeightDp)
+                            .padding(horizontal = 26.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Spacer(Modifier.width(4.dp))
+                        BasicText(
+                            text = if (paginated.isFullBookComplete && spreadRight != null && totalPages > 0) {
+                                "${basePageIdx + 2} / $totalPages"
+                            } else {
+                                ""
+                            },
+                            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
+                        )
+                    }
+                    Spacer(Modifier.height(footMarginDp * 0.45f))
+                }
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -1899,218 +2187,53 @@ private fun PaginatedReaderCanvas(
                     modifier = Modifier.widthIn(max = metrics.maxMeasureDp),
                 )
 
-                // Sliding page body + folio seated inside dedicated footMarginDp
-                Column(
+                // Sliding page viewport: current page slides out while incoming page slides in flush beside it
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .widthIn(max = metrics.maxMeasureDp)
                         .fillMaxWidth()
-                        .graphicsLayer {
-                            translationX = if (instantCut) 0f else dragOffsetX.value
-                        },
+                        .clipToBounds()
+                        .onSizeChanged { slideWidthPx = it.width.toFloat() },
                 ) {
-                    if (leftPage != null) {
-                        PageColumnContent(
-                            page = leftPage,
-                            bookContent = bookContent,
-                            uiState = uiState,
-                            metrics = metrics,
-                            narrowPortrait = narrowPortrait,
-                            allowLeftEdgeTap = allowEdgeTaps,
-                            allowRightEdgeTap = allowEdgeTaps,
-                            paginatedViewport = tapViewport,
-                            layoutRegistry = layoutRegistry,
-                            firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
-                            psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
-                            onTouchActivity = onTouchActivity,
-                            onTurnPage = stableEdgeTurnCallback,
-                            viewModel = viewModel,
+                    if (hasIncomingPage) {
+                        SinglePageSlideContent(
+                            pageIdx = incomingPageIdx,
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(horizontal = horizontalMargin),
+                                .fillMaxSize()
+                                .graphicsLayer { translationX = incomingOffsetX },
                         )
-                    } else {
-                        Spacer(Modifier.weight(1f))
                     }
-
-                    // Dedicated foot margin + non-redundant exact verse span & page folio
-                    Spacer(Modifier.height(footMarginDp * 0.55f))
-                    Row(
+                    SinglePageSlideContent(
+                        pageIdx = currentPageIdx,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = folioHeightDp)
-                            .padding(horizontal = horizontalMargin + (if (narrowPortrait) 20.dp else 26.dp)),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BasicText(
-                            text = leftPage?.formatVerseRange().orEmpty(),
-                            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
-                        )
-                        BasicText(
-                            text = if (paginated.isFullBookComplete && totalPages > 0) "${currentPageIdx + 1} / $totalPages" else "",
-                            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
-                        )
-                    }
-                    Spacer(Modifier.height(footMarginDp * 0.45f))
+                            .fillMaxSize()
+                            .graphicsLayer { translationX = offsetX },
+                    )
                 }
             } else {
                 // Independent Two-Page Spread (Verso left + Spine + Recto right, no wireframe border, Van de Graaf margins)
-                Row(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .graphicsLayer {
-                            translationX = if (instantCut) 0f else dragOffsetX.value
-                        },
+                        .clipToBounds()
+                        .onSizeChanged { slideWidthPx = it.width.toFloat() },
                 ) {
-                    // VERSO (Left Book Page): wider outer-left margin, tighter inner spine margin
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .padding(start = spreadOuterMargin, end = spreadInnerMargin),
-                    ) {
-                        UnifiedReaderHeader(
-                            bookName = bookContent.book.name,
-                            chapterNumber = leftPage?.startChapter ?: uiState.currentChapter,
-                            chromeVisible = chromeActive,
-                            returnPoint = null,
-                            fontChoice = uiState.settings.fontChoice,
-                            horizontalPadding = 26.dp,
-                            onOpenPicker = onOpenPicker,
-                            onReturnClick = {},
-                            onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
-                            rightLocatorText = null,
-                            suppressBookTitleInIdle = leftPage?.showBookHeader == true,
-                            onMeasuredHeightDp = { h ->
-                                if (!chromeActive && h > 36.dp) measuredHeaderHeightDp = h
-                            },
-                        )
-                        if (leftPage != null) {
-                            PageColumnContent(
-                                page = leftPage,
-                                bookContent = bookContent,
-                                uiState = uiState,
-                                metrics = metrics,
-                                narrowPortrait = false,
-                                allowLeftEdgeTap = allowEdgeTaps,
-                                allowRightEdgeTap = false,
-                                paginatedViewport = tapViewport,
-                                layoutRegistry = layoutRegistry,
-                                firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
-                                psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
-                                onTouchActivity = onTouchActivity,
-                                onTurnPage = stableEdgeTurnCallback,
-                                viewModel = viewModel,
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
-                        Spacer(Modifier.height(footMarginDp * 0.55f))
-                        Row(
+                    if (hasIncomingPage) {
+                        TwoPageSpreadSlideContent(
+                            basePageIdx = incomingPageIdx,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = folioHeightDp)
-                                .padding(horizontal = 26.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BasicText(
-                                text = if (paginated.isFullBookComplete && totalPages > 0) "${currentPageIdx + 1}" else "",
-                                style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
-                            )
-                            BasicText(
-                                text = leftPage?.formatVerseRange().orEmpty(),
-                                style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
-                            )
-                        }
-                        Spacer(Modifier.height(footMarginDp * 0.45f))
-                    }
-
-                    // Refined archival center book spine shadow
-                    Box(
-                        modifier = Modifier
-                            .width(spineW)
-                            .fillMaxHeight()
-                            .background(
-                                Brush.horizontalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.35f to palette.spineShadow.copy(alpha = palette.spineShadow.alpha * 0.45f),
-                                    0.5f to palette.spineShadow,
-                                    0.65f to palette.spineShadow.copy(alpha = palette.spineShadow.alpha * 0.45f),
-                                    1.0f to Color.Transparent,
-                                )
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(Modifier.width(0.75.dp).fillMaxHeight().background(palette.hairline.copy(alpha = 0.55f)))
-                    }
-
-                    // RECTO (Right Book Page): tighter inner spine margin, wider outer-right margin
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .padding(start = spreadInnerMargin, end = spreadOuterMargin),
-                    ) {
-                        UnifiedReaderHeader(
-                            bookName = bookContent.book.name,
-                            chapterNumber = rightPage?.startChapter ?: leftPage?.endChapter ?: uiState.currentChapter,
-                            chromeVisible = chromeActive,
-                            returnPoint = uiState.returnPoint,
-                            fontChoice = uiState.settings.fontChoice,
-                            horizontalPadding = 26.dp,
-                            onOpenPicker = onOpenPicker,
-                            onReturnClick = { viewModel.returnToPreviousLocation() },
-                            onToggleChrome = { viewModel.onMarginOrWhitespaceTapped() },
-                            rightLocatorText = rightPage?.formatVerseRange(),
-                            suppressBookTitleInIdle = true, // Verso shows book title; Recto shows verse span!
+                                .fillMaxSize()
+                                .graphicsLayer { translationX = incomingOffsetX },
                         )
-                        if (rightPage != null) {
-                            PageColumnContent(
-                                page = rightPage,
-                                bookContent = bookContent,
-                                uiState = uiState,
-                                metrics = metrics,
-                                narrowPortrait = false,
-                                allowLeftEdgeTap = false,
-                                allowRightEdgeTap = allowEdgeTaps,
-                                paginatedViewport = tapViewport,
-                                layoutRegistry = layoutRegistry,
-                                firstContentBlockIdsByChapter = firstContentBlockIdsByChapter,
-                                psalmHeadingBlockIdsByChapter = psalmHeadingBlockIdsByChapter,
-                                onTouchActivity = onTouchActivity,
-                                onTurnPage = stableEdgeTurnCallback,
-                                viewModel = viewModel,
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
-                        Spacer(Modifier.height(footMarginDp * 0.55f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = folioHeightDp)
-                                .padding(horizontal = 26.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Spacer(Modifier.width(4.dp))
-                            BasicText(
-                                text = if (paginated.isFullBookComplete && rightPage != null && totalPages > 0) {
-                                    "${currentPageIdx + 2} / $totalPages"
-                                } else {
-                                    ""
-                                },
-                                style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted, fontFeatureSettings = "onum"),
-                            )
-                        }
-                        Spacer(Modifier.height(footMarginDp * 0.45f))
                     }
+                    TwoPageSpreadSlideContent(
+                        basePageIdx = currentPageIdx,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { translationX = offsetX },
+                    )
                 }
             }
         }
