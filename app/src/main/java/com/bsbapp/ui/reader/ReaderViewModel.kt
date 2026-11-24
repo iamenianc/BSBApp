@@ -37,6 +37,8 @@ data class JumpReturnPoint(
     val bookShortName: String,
     val chapterNumber: Int,
     val verseNumber: Int,
+    val blockId: Int = 0,
+    val blockScrollFraction: Float = 0f,
 ) {
     val label: String get() = "$bookShortName $chapterNumber:$verseNumber"
 }
@@ -68,6 +70,10 @@ data class ActiveWordSelection(
     val prefixQuote: String,
     val suffixQuote: String,
     val existingHighlightId: Long? = null,
+    val existingHighlightColorKey: String? = null,
+    val existingHighlightStyleKey: String? = null,
+    val startBlockId: Int = anchorBlockId,
+    val endBlockId: Int = anchorBlockId,
 ) {
     fun formatVerseRange(bookName: String): String = if (endVerse > startVerse) {
         "$bookName $chapterNumber:$startVerse–$endVerse"
@@ -226,11 +232,13 @@ class ReaderViewModel(
                 pushReturnPoint = false,
                 recordInHistory = false,
                 highlightArrival = true,
+                restoreBlockId = target.blockId,
+                restoreScrollFraction = target.blockScrollFraction,
             )
         }
     }
 
-    fun navigateAdjacentBook(delta: Int) {
+    fun navigateAdjacentBook(delta: Int, openAtBookEnd: Boolean = false) {
         val state = _uiState.value
         val books = state.allBooks
         val currentBook = state.currentBook ?: return
@@ -240,7 +248,21 @@ class ReaderViewModel(
         if (nextIdx !in books.indices) return
         val nextBook = books[nextIdx]
         val targetChapter = if (delta < 0) nextBook.chapterCount else 1
-        jumpToPassage(nextBook.id, targetChapter, 1, pushBackStack = false)
+        if (delta < 0 && openAtBookEnd) {
+            viewModelScope.launch {
+                openPassageInternal(
+                    bookId = nextBook.id,
+                    chapterNumber = targetChapter,
+                    verseNumber = 1,
+                    pushReturnPoint = false,
+                    recordInHistory = true,
+                    highlightArrival = false,
+                    openAtBookEnd = true,
+                )
+            }
+        } else {
+            jumpToPassage(nextBook.id, targetChapter, 1, pushBackStack = false)
+        }
     }
 
     private suspend fun openPassageInternal(
@@ -252,6 +274,7 @@ class ReaderViewModel(
         highlightArrival: Boolean,
         restoreBlockId: Int = 0,
         restoreScrollFraction: Float = 0f,
+        openAtBookEnd: Boolean = false,
     ) {
         val current = _uiState.value
         val newStack = if (pushReturnPoint && current.currentBook != null) {
@@ -262,6 +285,8 @@ class ReaderViewModel(
                     bookShortName = curBook.shortName,
                     chapterNumber = current.currentChapter,
                     verseNumber = current.currentVerse,
+                    blockId = current.currentBlockId,
+                    blockScrollFraction = current.currentBlockScrollFraction,
                 )).takeLast(12)
             } else {
                 current.backStack
@@ -271,25 +296,40 @@ class ReaderViewModel(
         }
 
         val content = bibleRepo.getBookContent(bookId)
-        val clampedChapter = chapterNumber.coerceIn(1, content.book.chapterCount)
-        val clampedVerse = verseNumber.coerceAtLeast(1)
+        val clampedChapter: Int
+        val clampedVerse: Int
+        val targetIdx: Int
+        val targetBlock: BlockEntity?
+        val computedFraction: Float
 
-        val restoredIdx = if (restoreBlockId > 0) {
-            content.blocks.indexOfFirst { it.id == restoreBlockId }.takeIf { it >= 0 }
-        } else null
-        val targetIdx = restoredIdx ?: content.firstBlockIndexFor(clampedChapter, clampedVerse)
-        val targetBlock = content.blocks.getOrNull(targetIdx)
-        val targetBlockId = targetBlock?.id ?: 0
+        if (openAtBookEnd && content.blocks.isNotEmpty()) {
+            targetIdx = content.blocks.indexOfLast {
+                it.isHeading == 0 && it.isParallelRef == 0 && it.style != "b"
+            }.takeIf { it >= 0 } ?: content.blocks.lastIndex
+            targetBlock = content.blocks.getOrNull(targetIdx)
+            clampedChapter = (targetBlock?.chapterNumber ?: content.book.chapterCount).coerceIn(1, content.book.chapterCount)
+            clampedVerse = (targetBlock?.endVerse ?: targetBlock?.startVerse ?: 1).coerceAtLeast(1)
+            computedFraction = 0f
+        } else {
+            clampedChapter = chapterNumber.coerceIn(1, content.book.chapterCount)
+            clampedVerse = verseNumber.coerceAtLeast(1)
+            val restoredIdx = if (restoreBlockId > 0) {
+                content.blocks.indexOfFirst { it.id == restoreBlockId }.takeIf { it >= 0 }
+            } else null
+            targetIdx = restoredIdx ?: content.firstBlockIndexFor(clampedChapter, clampedVerse)
+            targetBlock = content.blocks.getOrNull(targetIdx)
 
-        // When jumping to a verse mid-way inside a long multi-verse prose block, compute its proportional offset!
-        val computedFraction = if (restoredIdx != null) {
-            restoreScrollFraction.coerceIn(0f, 0.95f)
-        } else if (targetBlock != null && clampedVerse > 1 && targetBlock.text.length > 180) {
-            val seg = content.segmentsByBlock[targetBlock.id]?.firstOrNull { it.verseNumber == clampedVerse }
-            if (seg != null && seg.startChar > 40) {
-                ((seg.startChar.toFloat() / targetBlock.text.length.toFloat()) - 0.08f).coerceIn(0f, 0.85f)
+            // When jumping to a verse mid-way inside a long multi-verse prose block, compute its proportional offset!
+            computedFraction = if (restoredIdx != null) {
+                restoreScrollFraction.coerceIn(0f, 0.95f)
+            } else if (targetBlock != null && clampedVerse > 1 && targetBlock.text.length > 180) {
+                val seg = content.segmentsByBlock[targetBlock.id]?.firstOrNull { it.verseNumber == clampedVerse }
+                if (seg != null && seg.startChar > 40) {
+                    ((seg.startChar.toFloat() / targetBlock.text.length.toFloat()) - 0.08f).coerceIn(0f, 0.85f)
+                } else 0f
             } else 0f
-        } else 0f
+        }
+        val targetBlockId = targetBlock?.id ?: 0
 
         if (current.bookContent?.book?.id != content.book.id) {
             observeAnnotationsForBook(content.book.id)
@@ -435,44 +475,141 @@ class ReaderViewModel(
         val content = _uiState.value.bookContent ?: return
         val state = _uiState.value
 
-        if (state.activeSelection != null) {
-            extendSelectionToTarget(block, rawCharOffset)
+        // Item 8: Dismiss any open sheet first before touching the scripture canvas
+        if (state.noteEditor != null) {
+            _uiState.update { it.copy(noteEditor = null) }
+            return
+        }
+        if (state.referenceSheet != null) {
+            _uiState.update { it.copy(referenceSheet = null) }
             return
         }
         if (state.displaySheetVisible) {
             _uiState.update { it.copy(displaySheetVisible = false) }
             return
         }
-        if (state.chromeVisible) {
+        // Item 10: Single tap outside active selection dismisses selection
+        if (state.activeSelection != null) {
+            clearSelection()
+            return
+        }
+        // Item 7: Second tap dismisses both chrome and verse peek cleanly
+        if (state.chromeVisible || state.versePeek != null) {
+            peekDismissJob?.cancel()
             _uiState.update { it.copy(chromeVisible = false, versePeek = null) }
             return
         }
 
         val segs = content.segmentsByBlock[block.id].orEmpty()
-        val verseNum = segs.firstOrNull { rawCharOffset in it.startChar..it.endChar }?.verseNumber
+        val tappedSeg = segs.firstOrNull { rawCharOffset in it.startChar..it.endChar }
             ?: segs.minByOrNull { seg ->
                 when {
                     rawCharOffset < seg.startChar -> seg.startChar - rawCharOffset
                     rawCharOffset > seg.endChar -> rawCharOffset - seg.endChar
                     else -> 0
                 }
-            }?.verseNumber
+            }
+        val verseNum = tappedSeg?.verseNumber
             ?: block.startVerse
             ?: state.currentVerse
 
-        val alreadyPeeking = state.versePeek != null
+        // Item 12: 1-tap highlight editing — tapping directly on an existing highlight opens CompactSelectionBar
+        if (tappedSeg != null && state.bookHighlights.isNotEmpty()) {
+            val segText = block.text.substring(
+                tappedSeg.startChar.coerceIn(0, block.text.length),
+                tappedSeg.endChar.coerceIn(0, block.text.length),
+            )
+            val localChar = (rawCharOffset - tappedSeg.startChar).coerceIn(0, segText.length)
+            val tappedWord = AnnotationAnchorResolver.findWordAtChar(segText, localChar)
+            val wholeWordIdx = if (tappedWord != null) {
+                content.wordOffsetForSegment(tappedSeg) + tappedWord.wordIndex
+            } else {
+                -1
+            }
+            val tappedHl = state.bookHighlights.firstOrNull { hl ->
+                hl.chapterNumber == block.chapterNumber && when {
+                    hl.startVerse == hl.endVerse ->
+                        verseNum == hl.startVerse && wholeWordIdx >= 0 && wholeWordIdx in hl.startWordIdx..hl.endWordIdx
+                    else -> verseNum in hl.startVerse..hl.endVerse
+                }
+            }
+            if (tappedHl != null) {
+                openExistingHighlightForEditing(content, block, tappedHl)
+                return
+            }
+        }
+
         val peek = buildPeekCue(content, block.chapterNumber, verseNum, block.id)
 
+        // Item 7: Single center-zone tap summons both VersePeekPill and bottom navigation dock together
+        peekDismissJob?.cancel()
         _uiState.update {
             it.copy(
                 versePeek = peek,
-                chromeVisible = alreadyPeeking,
+                chromeVisible = true,
                 currentChapter = block.chapterNumber,
                 currentVerse = verseNum,
                 currentBlockId = block.id,
             )
         }
-        schedulePeekDismiss(4000L)
+    }
+
+    private fun openExistingHighlightForEditing(
+        content: BookContent,
+        tappedBlock: BlockEntity,
+        hl: HighlightEntity,
+    ) {
+        val isMulti = hl.endVerse > hl.startVerse
+        val (startBlkId, endBlkId) = resolveSelectionBlockBounds(
+            content = content,
+            chapterNumber = hl.chapterNumber,
+            startVerse = hl.startVerse,
+            endVerse = hl.endVerse,
+            startWordIdx = hl.startWordIdx,
+            endWordIdx = hl.endWordIdx,
+            isMultiVerse = isMulti,
+            fallbackBlockId = tappedBlock.id,
+        )
+        val singleRange = if (!isMulti && startBlkId == endBlkId) {
+            resolveSingleBlockRawRange(content, startBlkId, hl.startVerse, hl.startWordIdx, hl.endWordIdx)
+        } else {
+            null
+        }
+        val quote = hl.exactQuote.ifBlank {
+            if (isMulti) {
+                (hl.startVerse..hl.endVerse).mapNotNull { v ->
+                    content.verseText(hl.chapterNumber, v).takeIf { it.isNotEmpty() }
+                }.joinToString("\n")
+            } else {
+                content.verseText(hl.chapterNumber, hl.startVerse)
+            }
+        }
+        peekDismissJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeSelection = ActiveWordSelection(
+                    anchorBlockId = startBlkId,
+                    chapterNumber = hl.chapterNumber,
+                    startVerse = hl.startVerse,
+                    endVerse = hl.endVerse,
+                    startWordIdx = hl.startWordIdx,
+                    endWordIdx = hl.endWordIdx,
+                    isMultiVerseOrWholeVerse = isMulti,
+                    singleBlockRawRange = singleRange,
+                    exactQuote = quote,
+                    prefixQuote = hl.prefixQuote,
+                    suffixQuote = hl.suffixQuote,
+                    existingHighlightId = hl.id,
+                    existingHighlightColorKey = hl.colorKey,
+                    existingHighlightStyleKey = hl.styleKey,
+                    startBlockId = startBlkId,
+                    endBlockId = endBlkId,
+                ),
+                chromeVisible = false,
+                displaySheetVisible = false,
+                versePeek = null,
+            )
+        }
     }
 
     private fun buildPeekCue(content: BookContent, chapterNumber: Int, verseNumber: Int, blockId: Int): VersePeekCue {
@@ -610,49 +747,148 @@ class ReaderViewModel(
     }
 
     /**
-     * Fix 3: Start word selection on long-press.
+     * Resolve (verseNumber, wholeVerseWordIdx) for a raw character offset in [block].
      */
-    fun startWordSelection(block: BlockEntity, rawCharOffset: Int) {
-        val content = _uiState.value.bookContent ?: return
+    private fun resolveWholeVerseWordAt(
+        content: BookContent,
+        block: BlockEntity,
+        rawCharOffset: Int,
+    ): Pair<Int, Int>? {
         val segs = content.segmentsByBlock[block.id].orEmpty()
-        val seg = segs.firstOrNull { rawCharOffset in it.startChar..it.endChar }
-            ?: segs.firstOrNull()
-            ?: return
-
+        if (segs.isEmpty()) return null
+        val clamped = rawCharOffset.coerceIn(0, block.text.length)
+        val seg = segs.firstOrNull { clamped in it.startChar..it.endChar }
+            ?: segs.minByOrNull { s ->
+                when {
+                    clamped < s.startChar -> s.startChar - clamped
+                    clamped > s.endChar -> clamped - s.endChar
+                    else -> 0
+                }
+            }
+            ?: return null
         val segText = block.text.substring(
             seg.startChar.coerceIn(0, block.text.length),
             seg.endChar.coerceIn(0, block.text.length),
         )
-        val localChar = (rawCharOffset - seg.startChar).coerceIn(0, segText.length)
-        val tokens = AnnotationAnchorResolver.tokenize(segText)
-        if (tokens.isEmpty()) return
+        val localChar = (clamped - seg.startChar).coerceIn(0, segText.length)
+        val word = AnnotationAnchorResolver.findWordAtChar(segText, localChar) ?: return null
+        val wholeIdx = content.wordOffsetForSegment(seg) + word.wordIndex
+        return seg.verseNumber to wholeIdx
+    }
 
-        val tappedWord = AnnotationAnchorResolver.findWordAtChar(segText, localChar) ?: tokens.first()
-        val anchor = AnnotationAnchorResolver.buildAnchor(segText, tappedWord.wordIndex, tappedWord.wordIndex)
-        val rawStart = seg.startChar + tappedWord.startChar
-        val rawEnd = seg.startChar + tappedWord.endChar - 1
-
-        val existingHl = _uiState.value.bookHighlights.firstOrNull {
-            it.chapterNumber == block.chapterNumber &&
-                seg.verseNumber in it.startVerse..it.endVerse &&
-                tappedWord.wordIndex in it.startWordIdx..it.endWordIdx
+    private fun resolveSelectionBlockBounds(
+        content: BookContent,
+        chapterNumber: Int,
+        startVerse: Int,
+        endVerse: Int,
+        startWordIdx: Int,
+        endWordIdx: Int,
+        isMultiVerse: Boolean,
+        fallbackBlockId: Int,
+    ): Pair<Int, Int> {
+        if (isMultiVerse || endVerse > startVerse) {
+            val startSegs = content.segmentsForVerse(chapterNumber, startVerse)
+            val endSegs = content.segmentsForVerse(chapterNumber, endVerse)
+            val sId = startSegs.firstOrNull()?.first?.id ?: fallbackBlockId
+            val eId = endSegs.lastOrNull()?.first?.id ?: fallbackBlockId
+            return sId to eId
         }
+        val verseSegs = content.segmentsForVerse(chapterNumber, startVerse)
+        if (verseSegs.isEmpty()) return fallbackBlockId to fallbackBlockId
+        var sId = verseSegs.first().first.id
+        var eId = verseSegs.last().first.id
+        for ((blk, seg) in verseSegs) {
+            val segText = blk.text.substring(
+                seg.startChar.coerceIn(0, blk.text.length),
+                seg.endChar.coerceIn(0, blk.text.length),
+            )
+            val count = AnnotationAnchorResolver.tokenize(segText).size
+            if (count == 0) continue
+            val segStart = content.wordOffsetForSegment(seg)
+            val segEnd = segStart + count - 1
+            if (startWordIdx in segStart..segEnd) sId = blk.id
+            if (endWordIdx in segStart..segEnd) eId = blk.id
+        }
+        return sId to eId
+    }
 
-        _uiState.update {
-            it.copy(
+    private fun resolveSingleBlockRawRange(
+        content: BookContent,
+        blockId: Int,
+        verseNumber: Int,
+        startWordIdx: Int,
+        endWordIdx: Int,
+    ): IntRange? {
+        val blk = content.blocks.firstOrNull { it.id == blockId } ?: return null
+        val seg = content.segmentsByBlock[blockId]?.firstOrNull { it.verseNumber == verseNumber } ?: return null
+        val segText = blk.text.substring(
+            seg.startChar.coerceIn(0, blk.text.length),
+            seg.endChar.coerceIn(0, blk.text.length),
+        )
+        val tokens = AnnotationAnchorResolver.tokenize(segText)
+        if (tokens.isEmpty()) return null
+        val offset = content.wordOffsetForSegment(seg)
+        val localS = (startWordIdx - offset).coerceIn(0, tokens.lastIndex)
+        val localE = (endWordIdx - offset).coerceIn(localS, tokens.lastIndex)
+        val rawS = seg.startChar + tokens[localS].startChar
+        val rawE = seg.startChar + tokens[localE].endChar - 1
+        return rawS..rawE
+    }
+
+    private fun updateWholeVerseWordBounds(
+        content: BookContent,
+        chapterNumber: Int,
+        verseNumber: Int,
+        newStartWord: Int,
+        newEndWord: Int,
+        fallbackBlockId: Int,
+    ) {
+        val fullVerseText = content.verseText(chapterNumber, verseNumber)
+        val tokens = AnnotationAnchorResolver.tokenize(fullVerseText)
+        if (tokens.isEmpty()) return
+        val sIdx = newStartWord.coerceIn(0, tokens.lastIndex)
+        val eIdx = newEndWord.coerceIn(sIdx, tokens.lastIndex)
+        val anchor = AnnotationAnchorResolver.buildAnchor(fullVerseText, sIdx, eIdx)
+        val (startBlkId, endBlkId) = resolveSelectionBlockBounds(
+            content = content,
+            chapterNumber = chapterNumber,
+            startVerse = verseNumber,
+            endVerse = verseNumber,
+            startWordIdx = sIdx,
+            endWordIdx = eIdx,
+            isMultiVerse = false,
+            fallbackBlockId = fallbackBlockId,
+        )
+        val singleRange = if (startBlkId == endBlkId) {
+            resolveSingleBlockRawRange(content, startBlkId, verseNumber, sIdx, eIdx)
+        } else {
+            null
+        }
+        val existingHl = _uiState.value.bookHighlights.firstOrNull {
+            it.chapterNumber == chapterNumber &&
+                it.startVerse == verseNumber &&
+                it.endVerse == verseNumber &&
+                sIdx <= it.endWordIdx && eIdx >= it.startWordIdx
+        }
+        _uiState.update { state ->
+            state.copy(
                 activeSelection = ActiveWordSelection(
-                    anchorBlockId = block.id,
-                    chapterNumber = block.chapterNumber,
-                    startVerse = seg.verseNumber,
-                    endVerse = seg.verseNumber,
+                    anchorBlockId = startBlkId,
+                    chapterNumber = chapterNumber,
+                    startVerse = verseNumber,
+                    endVerse = verseNumber,
                     startWordIdx = anchor.startWordIdx,
                     endWordIdx = anchor.endWordIdx,
                     isMultiVerseOrWholeVerse = false,
-                    singleBlockRawRange = rawStart..rawEnd,
+                    singleBlockRawRange = singleRange,
                     exactQuote = anchor.exactQuote,
                     prefixQuote = anchor.prefixQuote,
                     suffixQuote = anchor.suffixQuote,
-                    existingHighlightId = existingHl?.id,
+                    existingHighlightId = existingHl?.id ?: state.activeSelection?.existingHighlightId,
+                    existingHighlightColorKey = existingHl?.colorKey ?: state.activeSelection?.existingHighlightColorKey,
+                    existingHighlightStyleKey = existingHl?.styleKey ?: state.activeSelection?.existingHighlightStyleKey,
+                    startBlockId = startBlkId,
+                    endBlockId = endBlkId,
                 ),
                 chromeVisible = false,
                 displaySheetVisible = false,
@@ -662,39 +898,152 @@ class ReaderViewModel(
     }
 
     /**
-     * Fix 3: Real-time Long-Press + Drag phrase selection sweeping across words or verses under the thumb!
+     * Fix 3 + Item 10 + Item 12: Start word selection on long-press using whole-verse poetic word indices.
+     * If a selection already exists in the same chapter, long-pressing a second target word extends the range.
      */
-    fun updateDragSelection(block: BlockEntity, anchorRawChar: Int, currentRawChar: Int) {
+    fun startWordSelection(block: BlockEntity, rawCharOffset: Int) {
         val content = _uiState.value.bookContent ?: return
-        val segs = content.segmentsByBlock[block.id].orEmpty()
-        if (segs.isEmpty()) return
-
-        val lowRaw = minOf(anchorRawChar, currentRawChar).coerceIn(0, block.text.length)
-        val highRaw = maxOf(anchorRawChar, currentRawChar).coerceIn(lowRaw, block.text.length)
-
-        val startSeg = segs.firstOrNull { lowRaw in it.startChar..it.endChar }
-            ?: segs.minByOrNull { kotlin.math.abs(it.startChar - lowRaw) }
-            ?: return
-        val endSeg = segs.firstOrNull { highRaw in it.startChar..it.endChar }
-            ?: segs.minByOrNull { kotlin.math.abs(it.endChar - highRaw) }
-            ?: startSeg
-
-        if (startSeg.verseNumber == endSeg.verseNumber) {
-            val segText = block.text.substring(
-                startSeg.startChar.coerceIn(0, block.text.length),
-                startSeg.endChar.coerceIn(0, block.text.length),
-            )
-            val w1 = AnnotationAnchorResolver.findWordAtChar(segText, (lowRaw - startSeg.startChar).coerceIn(0, segText.length)) ?: return
-            val w2 = AnnotationAnchorResolver.findWordAtChar(segText, (highRaw - startSeg.startChar).coerceIn(0, segText.length)) ?: w1
-            updateSingleBlockWordBounds(startSeg, block.text, minOf(w1.wordIndex, w2.wordIndex), maxOf(w1.wordIndex, w2.wordIndex))
+        val existingSel = _uiState.value.activeSelection
+        if (existingSel != null && existingSel.chapterNumber == block.chapterNumber) {
+            extendSelectionToTarget(block, rawCharOffset)
+            return
+        }
+        val (verseNum, wholeWordIdx) = resolveWholeVerseWordAt(content, block, rawCharOffset) ?: return
+        val fullVerseText = content.verseText(block.chapterNumber, verseNum)
+        val anchor = AnnotationAnchorResolver.buildAnchor(fullVerseText, wholeWordIdx, wholeWordIdx)
+        val (startBlkId, endBlkId) = resolveSelectionBlockBounds(
+            content = content,
+            chapterNumber = block.chapterNumber,
+            startVerse = verseNum,
+            endVerse = verseNum,
+            startWordIdx = anchor.startWordIdx,
+            endWordIdx = anchor.endWordIdx,
+            isMultiVerse = false,
+            fallbackBlockId = block.id,
+        )
+        val singleRange = if (startBlkId == endBlkId) {
+            resolveSingleBlockRawRange(content, startBlkId, verseNum, anchor.startWordIdx, anchor.endWordIdx)
         } else {
-            // Dragged across a verse boundary inside the same prose paragraph -> seamless multi-verse selection!
+            null
+        }
+        val existingHl = _uiState.value.bookHighlights.firstOrNull {
+            it.chapterNumber == block.chapterNumber &&
+                verseNum in it.startVerse..it.endVerse &&
+                (it.endVerse > it.startVerse || wholeWordIdx in it.startWordIdx..it.endWordIdx)
+        }
+
+        _uiState.update {
+            it.copy(
+                activeSelection = ActiveWordSelection(
+                    anchorBlockId = block.id,
+                    chapterNumber = block.chapterNumber,
+                    startVerse = verseNum,
+                    endVerse = verseNum,
+                    startWordIdx = anchor.startWordIdx,
+                    endWordIdx = anchor.endWordIdx,
+                    isMultiVerseOrWholeVerse = false,
+                    singleBlockRawRange = singleRange,
+                    exactQuote = anchor.exactQuote,
+                    prefixQuote = anchor.prefixQuote,
+                    suffixQuote = anchor.suffixQuote,
+                    existingHighlightId = existingHl?.id,
+                    existingHighlightColorKey = existingHl?.colorKey,
+                    existingHighlightStyleKey = existingHl?.styleKey,
+                    startBlockId = startBlkId,
+                    endBlockId = endBlkId,
+                ),
+                chromeVisible = false,
+                displaySheetVisible = false,
+                versePeek = null,
+            )
+        }
+    }
+
+    /**
+     * Fix 3 + Item 9: Real-time Long-Press + Drag phrase selection sweeping across words,
+     * poetic couplets (q1 -> q2), or multiple blocks & verses under the thumb!
+     */
+    fun updateCrossBlockDragSelection(
+        anchorBlock: BlockEntity,
+        anchorRawChar: Int,
+        targetBlock: BlockEntity,
+        targetRawChar: Int,
+    ) {
+        val content = _uiState.value.bookContent ?: return
+        if (anchorBlock.chapterNumber != targetBlock.chapterNumber) return
+        val (anchorVerse, anchorWord) = resolveWholeVerseWordAt(content, anchorBlock, anchorRawChar) ?: return
+        val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
+
+        if (anchorVerse == targetVerse) {
+            updateWholeVerseWordBounds(
+                content = content,
+                chapterNumber = anchorBlock.chapterNumber,
+                verseNumber = anchorVerse,
+                newStartWord = minOf(anchorWord, targetWord),
+                newEndWord = maxOf(anchorWord, targetWord),
+                fallbackBlockId = anchorBlock.id,
+            )
+        } else {
             selectVerseRange(
                 content = content,
-                chapterNumber = block.chapterNumber,
-                startVerse = minOf(startSeg.verseNumber, endSeg.verseNumber),
-                endVerse = maxOf(startSeg.verseNumber, endSeg.verseNumber),
+                chapterNumber = anchorBlock.chapterNumber,
+                startVerse = minOf(anchorVerse, targetVerse),
+                endVerse = maxOf(anchorVerse, targetVerse),
             )
+        }
+    }
+
+    fun updateDragSelection(block: BlockEntity, anchorRawChar: Int, currentRawChar: Int) {
+        updateCrossBlockDragSelection(block, anchorRawChar, block, currentRawChar)
+    }
+
+    /**
+     * Item 11: Drag the on-canvas start selection handle to adjust selection start across words/blocks/verses.
+     */
+    fun updateSelectionStartHandle(targetBlock: BlockEntity, targetRawChar: Int) {
+        val sel = _uiState.value.activeSelection ?: return
+        val content = _uiState.value.bookContent ?: return
+        if (targetBlock.chapterNumber != sel.chapterNumber) return
+        val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
+
+        if (!sel.isMultiVerseOrWholeVerse && targetVerse == sel.endVerse) {
+            val newStart = targetWord.coerceAtMost(sel.endWordIdx)
+            updateWholeVerseWordBounds(
+                content = content,
+                chapterNumber = sel.chapterNumber,
+                verseNumber = targetVerse,
+                newStartWord = newStart,
+                newEndWord = sel.endWordIdx,
+                fallbackBlockId = targetBlock.id,
+            )
+        } else {
+            val newStartV = targetVerse.coerceAtMost(sel.endVerse)
+            selectVerseRange(content, sel.chapterNumber, newStartV, sel.endVerse)
+        }
+    }
+
+    /**
+     * Item 11: Drag the on-canvas end selection handle to adjust selection end across words/blocks/verses.
+     */
+    fun updateSelectionEndHandle(targetBlock: BlockEntity, targetRawChar: Int) {
+        val sel = _uiState.value.activeSelection ?: return
+        val content = _uiState.value.bookContent ?: return
+        if (targetBlock.chapterNumber != sel.chapterNumber) return
+        val (targetVerse, targetWord) = resolveWholeVerseWordAt(content, targetBlock, targetRawChar) ?: return
+
+        if (!sel.isMultiVerseOrWholeVerse && targetVerse == sel.startVerse) {
+            val newEnd = targetWord.coerceAtLeast(sel.startWordIdx)
+            updateWholeVerseWordBounds(
+                content = content,
+                chapterNumber = sel.chapterNumber,
+                verseNumber = targetVerse,
+                newStartWord = sel.startWordIdx,
+                newEndWord = newEnd,
+                fallbackBlockId = targetBlock.id,
+            )
+        } else {
+            val newEndV = targetVerse.coerceAtLeast(sel.startVerse)
+            selectVerseRange(content, sel.chapterNumber, sel.startVerse, newEndV)
         }
     }
 
@@ -706,27 +1055,24 @@ class ReaderViewModel(
             return
         }
 
-        val segs = content.segmentsByBlock[block.id].orEmpty()
-        val tappedSeg = segs.firstOrNull { rawCharOffset in it.startChar..it.endChar }
-            ?: segs.firstOrNull()
-            ?: return
+        val (tappedVerse, tappedWord) = resolveWholeVerseWordAt(content, block, rawCharOffset) ?: return
 
-        if (!sel.isMultiVerseOrWholeVerse && block.id == sel.anchorBlockId && tappedSeg.verseNumber == sel.startVerse) {
-            val segText = block.text.substring(
-                tappedSeg.startChar.coerceIn(0, block.text.length),
-                tappedSeg.endChar.coerceIn(0, block.text.length),
+        if (!sel.isMultiVerseOrWholeVerse && tappedVerse == sel.startVerse) {
+            val newStart = minOf(sel.startWordIdx, tappedWord)
+            val newEnd = maxOf(sel.endWordIdx, tappedWord)
+            updateWholeVerseWordBounds(
+                content = content,
+                chapterNumber = sel.chapterNumber,
+                verseNumber = tappedVerse,
+                newStartWord = newStart,
+                newEndWord = newEnd,
+                fallbackBlockId = block.id,
             )
-            val localChar = (rawCharOffset - tappedSeg.startChar).coerceIn(0, segText.length)
-            val word = AnnotationAnchorResolver.findWordAtChar(segText, localChar) ?: return
-            val tokens = AnnotationAnchorResolver.tokenize(segText)
-            val newStart = minOf(sel.startWordIdx, word.wordIndex).coerceIn(0, tokens.lastIndex)
-            val newEnd = maxOf(sel.endWordIdx, word.wordIndex).coerceIn(newStart, tokens.lastIndex)
-            updateSingleBlockWordBounds(tappedSeg, block.text, newStart, newEnd)
             return
         }
 
-        val newStartV = minOf(sel.startVerse, tappedSeg.verseNumber)
-        val newEndV = maxOf(sel.endVerse, tappedSeg.verseNumber)
+        val newStartV = minOf(sel.startVerse, tappedVerse)
+        val newEndV = maxOf(sel.endVerse, tappedVerse)
         selectVerseRange(content, sel.chapterNumber, newStartV, newEndV)
     }
 
@@ -752,13 +1098,18 @@ class ReaderViewModel(
             selectVerseRange(content, sel.chapterNumber, newStart, sel.endVerse)
             return
         }
-        val block = content.blocks.firstOrNull { it.id == sel.anchorBlockId } ?: return
-        val seg = content.segmentsByBlock[block.id]?.firstOrNull { it.verseNumber == sel.startVerse } ?: return
-        val segText = block.text.substring(seg.startChar.coerceIn(0, block.text.length), seg.endChar.coerceIn(0, block.text.length))
-        val tokens = AnnotationAnchorResolver.tokenize(segText)
+        val fullVerseText = content.verseText(sel.chapterNumber, sel.startVerse)
+        val tokens = AnnotationAnchorResolver.tokenize(fullVerseText)
         if (tokens.isEmpty()) return
         val newStart = (sel.startWordIdx + delta).coerceIn(0, sel.endWordIdx)
-        updateSingleBlockWordBounds(seg, block.text, newStart, sel.endWordIdx)
+        updateWholeVerseWordBounds(
+            content = content,
+            chapterNumber = sel.chapterNumber,
+            verseNumber = sel.startVerse,
+            newStartWord = newStart,
+            newEndWord = sel.endWordIdx,
+            fallbackBlockId = sel.anchorBlockId,
+        )
     }
 
     fun nudgeSelectionEnd(delta: Int) {
@@ -768,13 +1119,18 @@ class ReaderViewModel(
             nudgeSelectionVerseRange(delta)
             return
         }
-        val block = content.blocks.firstOrNull { it.id == sel.anchorBlockId } ?: return
-        val seg = content.segmentsByBlock[block.id]?.firstOrNull { it.verseNumber == sel.startVerse } ?: return
-        val segText = block.text.substring(seg.startChar.coerceIn(0, block.text.length), seg.endChar.coerceIn(0, block.text.length))
-        val tokens = AnnotationAnchorResolver.tokenize(segText)
+        val fullVerseText = content.verseText(sel.chapterNumber, sel.startVerse)
+        val tokens = AnnotationAnchorResolver.tokenize(fullVerseText)
         if (tokens.isEmpty()) return
         val newEnd = (sel.endWordIdx + delta).coerceIn(sel.startWordIdx, tokens.lastIndex)
-        updateSingleBlockWordBounds(seg, block.text, sel.startWordIdx, newEnd)
+        updateWholeVerseWordBounds(
+            content = content,
+            chapterNumber = sel.chapterNumber,
+            verseNumber = sel.startVerse,
+            newStartWord = sel.startWordIdx,
+            newEndWord = newEnd,
+            fallbackBlockId = sel.anchorBlockId,
+        )
     }
 
     private fun selectVerseRange(content: BookContent, chapterNumber: Int, startVerse: Int, endVerse: Int) {
@@ -788,6 +1144,16 @@ class ReaderViewModel(
             }
         }
         val tokens = AnnotationAnchorResolver.tokenize(combined)
+        val (startBlkId, endBlkId) = resolveSelectionBlockBounds(
+            content = content,
+            chapterNumber = chapterNumber,
+            startVerse = startVerse,
+            endVerse = endVerse,
+            startWordIdx = 0,
+            endWordIdx = tokens.lastIndex.coerceAtLeast(0),
+            isMultiVerse = true,
+            fallbackBlockId = _uiState.value.activeSelection?.anchorBlockId ?: 0,
+        )
         _uiState.update { state ->
             state.copy(
                 activeSelection = state.activeSelection?.copy(
@@ -800,42 +1166,40 @@ class ReaderViewModel(
                     exactQuote = combined,
                     prefixQuote = "",
                     suffixQuote = "",
+                    startBlockId = startBlkId,
+                    endBlockId = endBlkId,
                 )
             )
         }
     }
 
-    private fun updateSingleBlockWordBounds(
-        seg: com.bsbapp.data.bible.VerseSegmentEntity,
-        blockText: String,
-        newStartWord: Int,
-        newEndWord: Int,
-    ) {
-        val segText = blockText.substring(
-            seg.startChar.coerceIn(0, blockText.length),
-            seg.endChar.coerceIn(0, blockText.length),
-        )
-        val tokens = AnnotationAnchorResolver.tokenize(segText)
-        if (tokens.isEmpty()) return
-        val sIdx = newStartWord.coerceIn(0, tokens.lastIndex)
-        val eIdx = newEndWord.coerceIn(sIdx, tokens.lastIndex)
-        val anchor = AnnotationAnchorResolver.buildAnchor(segText, sIdx, eIdx)
-        val rawStart = seg.startChar + tokens[sIdx].startChar
-        val rawEnd = seg.startChar + tokens[eIdx].endChar - 1
-        _uiState.update { state ->
-            state.copy(
-                activeSelection = state.activeSelection?.copy(
-                    startVerse = seg.verseNumber,
-                    endVerse = seg.verseNumber,
-                    startWordIdx = anchor.startWordIdx,
-                    endWordIdx = anchor.endWordIdx,
-                    isMultiVerseOrWholeVerse = false,
-                    singleBlockRawRange = rawStart..rawEnd,
-                    exactQuote = anchor.exactQuote,
-                    prefixQuote = anchor.prefixQuote,
-                    suffixQuote = anchor.suffixQuote,
+    fun updateExistingHighlightStyle(styleKey: String) {
+        val book = _uiState.value.currentBook ?: return
+        val sel = _uiState.value.activeSelection ?: return
+        val hlId = sel.existingHighlightId ?: return
+        val colorKey = sel.existingHighlightColorKey ?: "OCHRE"
+        viewModelScope.launch {
+            val startVid = VerseId.of(book.id, sel.chapterNumber, sel.startVerse)
+            val endVid = VerseId.of(book.id, sel.chapterNumber, sel.endVerse)
+            prefsRepo.updateLastHighlightStyle(styleKey)
+            userRepo.saveHighlight(
+                HighlightEntity(
+                    id = hlId,
+                    verseId = startVid,
+                    endVerseId = endVid,
+                    startWordIdx = sel.startWordIdx,
+                    endWordIdx = sel.endWordIdx,
+                    prefixQuote = sel.prefixQuote,
+                    exactQuote = sel.exactQuote,
+                    suffixQuote = sel.suffixQuote,
+                    colorKey = colorKey,
+                    styleKey = styleKey,
+                    createdAt = System.currentTimeMillis(),
                 )
             )
+            _uiState.update { state ->
+                state.copy(activeSelection = state.activeSelection?.copy(existingHighlightStyleKey = styleKey))
+            }
         }
     }
 
@@ -849,6 +1213,7 @@ class ReaderViewModel(
         viewModelScope.launch {
             val startVid = VerseId.of(book.id, sel.chapterNumber, sel.startVerse)
             val endVid = VerseId.of(book.id, sel.chapterNumber, sel.endVerse)
+            prefsRepo.updateLastHighlightStyle(styleKey)
             userRepo.saveHighlight(
                 HighlightEntity(
                     id = sel.existingHighlightId ?: 0L,
@@ -1092,6 +1457,23 @@ class ReaderViewModel(
         }
     }
 
+    // Zero-I/O live in-memory previews during slider drags (committed to DataStore onValueChangeFinished — Polish #8)
+    fun previewFontSize(sizeSp: Float) {
+        val clamped = sizeSp.coerceIn(14f, 30f)
+        _uiState.update { it.copy(settings = it.settings.copy(fontSizeSp = clamped)) }
+    }
+    fun previewLineHeight(multiplier: Float) {
+        val clamped = multiplier.coerceIn(1.4f, 1.8f)
+        _uiState.update { it.copy(settings = it.settings.copy(lineHeightMultiplier = clamped)) }
+    }
+    fun previewMarginScale(scale: Float) {
+        val clamped = scale.coerceIn(0.75f, 1.35f)
+        _uiState.update { it.copy(settings = it.settings.copy(marginScale = clamped)) }
+    }
+    fun previewBrightnessOverride(value: Float) {
+        _uiState.update { it.copy(settings = it.settings.copy(brightnessOverride = value)) }
+    }
+
     // Settings mutations
     fun updateTheme(theme: ReadingTheme) = viewModelScope.launch { prefsRepo.updateTheme(theme) }
     fun updateFollowSystemTheme(enabled: Boolean) = viewModelScope.launch { prefsRepo.setFollowSystemTheme(enabled) }
@@ -1108,6 +1490,7 @@ class ReaderViewModel(
     fun updateShowSectionHeadings(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateShowSectionHeadings(enabled) }
     fun updateEInkMode(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateEInkMode(enabled) }
     fun updateVolumeKeyPageTurn(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateVolumeKeyPageTurn(enabled) }
+    fun updateLastHighlightStyle(styleKey: String) = viewModelScope.launch { prefsRepo.updateLastHighlightStyle(styleKey) }
     fun updateCanonOrder(order: CanonOrder) = viewModelScope.launch { prefsRepo.updateCanonOrder(order) }
     fun updateCopyFormat(format: CopyFormat) = viewModelScope.launch { prefsRepo.updateCopyFormat(format) }
     fun updateKeepScreenAwake(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateKeepScreenAwake(enabled) }

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 13+ Material You themed monochrome silhouette -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,31 C33,31 44,33 54,38.5 C64,33 75,31 84,31 L84,74 C75,74 64,76 54,81.5 C44,76 33,74 24,74 Z"
+        android:strokeWidth="4.2"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,38.5 L54,81.5"
+        android:strokeWidth="3.4"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31.5,45 L46.5,47.5 M31.5,53.5 L46.5,56 M31.5,62 L44,64"
+        android:strokeWidth="2.8"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M61.5,61 L76.5,58.5"
+        android:strokeWidth="2.8"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M63.5,32.5 L72.5,31.6 L72.5,55.5 L68,51.2 L63.5,55.5 Z" />
+</vector>

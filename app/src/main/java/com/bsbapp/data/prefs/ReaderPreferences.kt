@@ -75,6 +75,7 @@ data class ReaderSettingsSnapshot(
     val showSectionHeadings: Boolean = false,
     val eInkMode: Boolean = false,
     val volumeKeyPageTurn: Boolean = false,
+    val lastHighlightStyle: String = "WASH",
     val canonOrder: String = CanonOrder.PROTESTANT.name,
     val copyFormat: String = CopyFormat.WITH_CITATION.name,
     val keepScreenAwake: Boolean = true,
@@ -98,6 +99,7 @@ data class ReaderSettings(
     val showSectionHeadings: Boolean = false,
     val eInkMode: Boolean = false,
     val volumeKeyPageTurn: Boolean = false,
+    val lastHighlightStyle: String = "WASH",
     val canonOrder: CanonOrder = CanonOrder.PROTESTANT,
     val copyFormat: CopyFormat = CopyFormat.WITH_CITATION,
     val keepScreenAwake: Boolean = true,
@@ -120,6 +122,7 @@ data class ReaderSettings(
         showSectionHeadings = showSectionHeadings,
         eInkMode = eInkMode,
         volumeKeyPageTurn = volumeKeyPageTurn,
+        lastHighlightStyle = lastHighlightStyle,
         canonOrder = canonOrder.name,
         copyFormat = copyFormat.name,
         keepScreenAwake = keepScreenAwake,
@@ -146,6 +149,7 @@ class ReaderPreferencesRepository(private val context: Context) {
         val SHOW_SECTION_HEADINGS = booleanPreferencesKey("show_section_headings")
         val EINK_MODE = booleanPreferencesKey("eink_mode")
         val VOLUME_KEY_PAGE_TURN = booleanPreferencesKey("volume_key_page_turn")
+        val LAST_HIGHLIGHT_STYLE = stringPreferencesKey("last_highlight_style")
         val CANON_ORDER = stringPreferencesKey("canon_order")
         val COPY_FORMAT = stringPreferencesKey("copy_format")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
@@ -176,6 +180,7 @@ class ReaderPreferencesRepository(private val context: Context) {
             showSectionHeadings = prefs[Keys.SHOW_SECTION_HEADINGS] ?: false,
             eInkMode = prefs[Keys.EINK_MODE] ?: false,
             volumeKeyPageTurn = prefs[Keys.VOLUME_KEY_PAGE_TURN] ?: false,
+            lastHighlightStyle = prefs[Keys.LAST_HIGHLIGHT_STYLE] ?: "WASH",
             canonOrder = enumOrDefault(prefs[Keys.CANON_ORDER], CanonOrder.PROTESTANT),
             copyFormat = enumOrDefault(prefs[Keys.COPY_FORMAT], CopyFormat.WITH_CITATION),
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: true,
@@ -210,6 +215,7 @@ class ReaderPreferencesRepository(private val context: Context) {
             it[Keys.SHOW_SECTION_HEADINGS] = snapshot.showSectionHeadings
             it[Keys.EINK_MODE] = snapshot.eInkMode
             it[Keys.VOLUME_KEY_PAGE_TURN] = snapshot.volumeKeyPageTurn
+            it[Keys.LAST_HIGHLIGHT_STYLE] = snapshot.lastHighlightStyle.ifBlank { "WASH" }
             it[Keys.CANON_ORDER] = enumOrDefault(snapshot.canonOrder, CanonOrder.PROTESTANT).name
             it[Keys.COPY_FORMAT] = enumOrDefault(snapshot.copyFormat, CopyFormat.WITH_CITATION).name
             it[Keys.KEEP_SCREEN_AWAKE] = snapshot.keepScreenAwake
@@ -283,6 +289,10 @@ class ReaderPreferencesRepository(private val context: Context) {
 
     suspend fun updateVolumeKeyPageTurn(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.VOLUME_KEY_PAGE_TURN] = enabled }
+    }
+
+    suspend fun updateLastHighlightStyle(styleKey: String) {
+        context.readerDataStore.edit { it[Keys.LAST_HIGHLIGHT_STYLE] = styleKey }
     }
 
     suspend fun updateCanonOrder(order: CanonOrder) {

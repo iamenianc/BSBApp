@@ -1,5 +1,13 @@
 package com.bsbapp.ui.search
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -31,15 +40,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -52,6 +66,7 @@ import com.bsbapp.data.repository.SearchScopeFilter
 import com.bsbapp.ui.theme.BsbFonts
 import com.bsbapp.ui.theme.EditorialIcons
 import com.bsbapp.ui.theme.LocalBsbPalette
+import com.bsbapp.ui.theme.LocalInstantCutMotion
 import org.koin.androidx.compose.koinViewModel
 
 @Composable
@@ -66,7 +81,9 @@ fun SearchScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalBsbPalette.current
     val fontFamily = BsbFonts.forChoice(fontChoice)
+    val instantCut = LocalInstantCutMotion.current
     val focusRequester = remember { FocusRequester() }
+    var genresExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -104,8 +121,9 @@ fun SearchScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .clip(RoundedCornerShape(5.dp))
                         .background(palette.paper)
-                        .border(1.dp, palette.hairline)
+                        .border(1.dp, palette.hairline, RoundedCornerShape(5.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     if (state.query.isEmpty()) {
@@ -144,60 +162,85 @@ fun SearchScreen(
             }
         }
 
-        // Filter row: Current Book + Testament + Case-Sensitive LORD toggle + Genre chips
+        // Primary Scope Bar: All · OT · NT · In [Book] · LORD Case + expandable Genre toggle (Polish #11)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.surfaceSubtle),
             contentAlignment = Alignment.Center,
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .widthIn(max = 640.dp)
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (currentBookId > 0 && currentBookName.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (currentBookId > 0 && currentBookName.isNotBlank()) {
+                        FilterChip(
+                            label = "In $currentBookName",
+                            active = state.selectedBookId == currentBookId,
+                            fontFamily = fontFamily,
+                            onClick = { viewModel.toggleCurrentBookFilter(currentBookId) },
+                        )
+                    }
+                    SearchScopeFilter.entries.forEach { scope ->
+                        FilterChip(
+                            label = scope.label,
+                            active = state.selectedBookId == null && state.scope == scope,
+                            fontFamily = fontFamily,
+                            onClick = { viewModel.setScope(scope) },
+                        )
+                    }
                     FilterChip(
-                        label = "In $currentBookName",
-                        active = state.selectedBookId == currentBookId,
+                        label = "LORD Case",
+                        active = state.caseSensitive,
                         fontFamily = fontFamily,
-                        onClick = { viewModel.toggleCurrentBookFilter(currentBookId) },
+                        onClick = { viewModel.toggleCaseSensitive() },
                     )
-                    Box(Modifier.width(1.dp).height(18.dp).background(palette.hairline))
+                    FilterChip(
+                        label = state.selectedGenre?.let { "Genre: $it ▾" } ?: if (genresExpanded) "Genre ▴" else "Genre ▾",
+                        active = state.selectedGenre != null || genresExpanded,
+                        fontFamily = fontFamily,
+                        onClick = { genresExpanded = !genresExpanded },
+                    )
                 }
-                SearchScopeFilter.entries.forEach { scope ->
-                    FilterChip(
-                        label = scope.label,
-                        active = state.selectedBookId == null && state.scope == scope,
-                        fontFamily = fontFamily,
-                        onClick = { viewModel.setScope(scope) },
-                    )
-                }
-                Box(Modifier.width(1.dp).height(18.dp).background(palette.hairline))
-                FilterChip(
-                    label = "Match Case (LORD)",
-                    active = state.caseSensitive,
-                    fontFamily = fontFamily,
-                    onClick = { viewModel.toggleCaseSensitive() },
-                )
-                Box(Modifier.width(1.dp).height(18.dp).background(palette.hairline))
-                SearchViewModel.GENRES.forEach { genre ->
-                    FilterChip(
-                        label = genre,
-                        active = state.selectedGenre == genre,
-                        fontFamily = fontFamily,
-                        onClick = { viewModel.setGenre(genre) },
-                    )
+
+                // Secondary expandable Genre row (keeps primary bar calm & uncluttered!)
+                AnimatedVisibility(
+                    visible = genresExpanded || state.selectedGenre != null,
+                    enter = if (instantCut) EnterTransition.None else fadeIn(tween(150)) + expandVertically(tween(170)),
+                    exit = if (instantCut) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(tween(140)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 14.dp, end = 14.dp, bottom = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SearchViewModel.GENRES.forEach { genre ->
+                            FilterChip(
+                                label = genre,
+                                active = state.selectedGenre == genre,
+                                fontFamily = fontFamily,
+                                onClick = { viewModel.setGenre(genre) },
+                            )
+                        }
+                    }
                 }
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
 
-        // Main search results & jump banner centered to 640dp max width on wide/landscape displays (Refinement 7.4)
+        // Main search results & jump banner centered to 640dp max width on wide/landscape displays
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -205,7 +248,6 @@ fun SearchScreen(
                 .fillMaxWidth()
                 .align(Alignment.CenterHorizontally)
         ) {
-            // Instant parsed passage jump banner (Rule 15)
             state.parsedReference?.let { ref ->
                 Row(
                     modifier = Modifier
@@ -271,7 +313,7 @@ fun SearchScreen(
                     BasicText(
                         text = "• Type any shorthand reference: 1co 13 4, ps 23, jn 3:16, mt 17:21\n" +
                             "• Wrap exact phrases in quotes: \"shepherd\", \"heavens and the earth\"\n" +
-                            "• Toggle Match Case (LORD) to distinguish the Divine Name from Lord\n" +
+                            "• Toggle LORD Case to distinguish the Divine Name from Lord\n" +
                             "• Works identically with straight or curly punctuation (Paul's, don't)",
                         style = TextStyle(
                             fontFamily = fontFamily,
@@ -357,57 +399,99 @@ fun SearchScreen(
 private fun FilterChip(
     label: String,
     active: Boolean,
-    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    fontFamily: FontFamily,
     onClick: () -> Unit,
 ) {
     val palette = LocalBsbPalette.current
-    BasicText(
-        text = label,
-        style = TextStyle(
-            fontFamily = fontFamily,
-            fontSize = 12.sp,
-            color = if (active) palette.paper else palette.inkSecondary,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-        ),
+    Box(
         modifier = Modifier
+            .defaultMinSize(minHeight = 34.dp)
+            .clip(RoundedCornerShape(16.dp))
             .background(if (active) palette.accent else palette.paper)
-            .border(1.dp, if (active) palette.accent else palette.hairline)
+            .border(1.dp, if (active) palette.accent else palette.hairline, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    )
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = label,
+            style = TextStyle(
+                fontFamily = fontFamily,
+                fontSize = 12.sp,
+                color = if (active) palette.paper else palette.inkSecondary,
+                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            ),
+        )
+    }
 }
 
-private fun highlightMatches(
+/**
+ * Word-boundary-aware match highlighting with exact character-index mapping back to [text]
+ * so searching "son" never highlights inside "prison" or "season" and curly quotes never shift offsets (Polish #11).
+ */
+internal fun highlightMatches(
     text: String,
     query: String,
     caseSensitive: Boolean,
-    accentColor: androidx.compose.ui.graphics.Color,
-    bgColor: androidx.compose.ui.graphics.Color,
+    accentColor: Color,
+    bgColor: Color,
 ) = buildAnnotatedString {
     append(text)
-    val terms = BibleRepository.normalizePunctuation(query)
+    val rawTokens = BibleRepository.normalizePunctuation(query)
         .replace("\"", "")
         .split(Regex("""\s+"""))
-        .map { it.removeSuffix("*").trim() }
-        .filter { it.length >= 2 }
-    if (terms.isEmpty()) return@buildAnnotatedString
+        .map { it.trim() }
+        .filter { it.removeSuffix("*").length >= 2 }
+    if (rawTokens.isEmpty() || text.isEmpty()) return@buildAnnotatedString
 
-    val searchable = BibleRepository.normalizePunctuation(text)
-    for (term in terms) {
+    // Build exact 1:1 normalized string + raw index map (handles any char-length normalization cleanly)
+    val normBuilder = StringBuilder(text.length)
+    val normToRaw = IntArray(text.length + 1)
+    var outIdx = 0
+    for (rawIdx in text.indices) {
+        val ch = text[rawIdx]
+        val mapped = when (ch) {
+            '\u2018', '\u2019', '\u02BC' -> '\''
+            '\u201C', '\u201D' -> '"'
+            '\u2013', '\u2014' -> '-'
+            else -> ch
+        }
+        normBuilder.append(mapped)
+        normToRaw[outIdx++] = rawIdx
+    }
+    normToRaw[outIdx] = text.length
+    val searchable = normBuilder.toString()
+
+    fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() || c == '\''
+
+    for (rawToken in rawTokens) {
+        val isPrefix = rawToken.endsWith("*")
+        val term = rawToken.removeSuffix("*")
+        if (term.isEmpty()) continue
+
         var idx = 0
-        while (idx < searchable.length) {
+        while (idx <= searchable.length - term.length) {
             val found = searchable.indexOf(term, startIndex = idx, ignoreCase = !caseSensitive)
             if (found < 0) break
-            addStyle(
-                SpanStyle(
-                    fontWeight = FontWeight.SemiBold,
-                    color = accentColor,
-                    background = bgColor,
-                ),
-                found,
-                (found + term.length).coerceAtMost(text.length),
-            )
-            idx = found + term.length
+            val endNorm = found + term.length
+            val startBoundaryOk = found == 0 || !isWordChar(searchable[found - 1])
+            val endBoundaryOk = isPrefix || endNorm >= searchable.length || !isWordChar(searchable[endNorm])
+            if (startBoundaryOk && endBoundaryOk) {
+                val rawStart = normToRaw[found].coerceIn(0, text.length)
+                val rawEnd = normToRaw[endNorm.coerceAtMost(outIdx)].coerceIn(rawStart, text.length)
+                if (rawEnd > rawStart) {
+                    addStyle(
+                        SpanStyle(
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            background = bgColor,
+                        ),
+                        rawStart,
+                        rawEnd,
+                    )
+                }
+            }
+            idx = found + 1
         }
     }
 }

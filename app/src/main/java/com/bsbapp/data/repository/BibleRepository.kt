@@ -63,6 +63,52 @@ data class BookContent(
             ?: blocks.indexOfFirst { it.chapterNumber == chapter }.coerceAtLeast(0)
     }
 
+    /**
+     * Maps (chapterNumber, verseNumber, segmentIndex) -> cumulative whole-verse word offset
+     * of that segment, so poetic lines (q1/q2/etc.) share a single deterministic word index space.
+     */
+    val segmentWordOffset: Map<Triple<Int, Int, Int>, Int> by lazy {
+        val byVerse = LinkedHashMap<Pair<Int, Int>, MutableList<Pair<BlockEntity, VerseSegmentEntity>>>()
+        for (b in blocks) {
+            val segs = segmentsByBlock[b.id] ?: continue
+            for (seg in segs) {
+                byVerse.getOrPut(seg.chapterNumber to seg.verseNumber) { ArrayList() }.add(b to seg)
+            }
+        }
+        val offsets = HashMap<Triple<Int, Int, Int>, Int>(byVerse.size * 2)
+        for ((_, list) in byVerse) {
+            list.sortBy { it.second.segmentIndex }
+            var cumWords = 0
+            for ((b, seg) in list) {
+                offsets[Triple(seg.chapterNumber, seg.verseNumber, seg.segmentIndex)] = cumWords
+                val segText = b.text.substring(
+                    seg.startChar.coerceIn(0, b.text.length),
+                    seg.endChar.coerceIn(0, b.text.length),
+                )
+                cumWords += AnnotationAnchorResolver.tokenize(segText).size
+            }
+        }
+        offsets
+    }
+
+    fun wordOffsetForSegment(seg: VerseSegmentEntity): Int =
+        segmentWordOffset[Triple(seg.chapterNumber, seg.verseNumber, seg.segmentIndex)] ?: 0
+
+    fun segmentsForVerse(chapter: Int, verse: Int): List<Pair<BlockEntity, VerseSegmentEntity>> {
+        val result = ArrayList<Pair<BlockEntity, VerseSegmentEntity>>()
+        for (b in blocks) {
+            if (b.chapterNumber != chapter) continue
+            val segs = segmentsByBlock[b.id] ?: continue
+            for (seg in segs) {
+                if (seg.verseNumber == verse) {
+                    result.add(b to seg)
+                }
+            }
+        }
+        result.sortBy { it.second.segmentIndex }
+        return result
+    }
+
     fun verseText(chapter: Int, verse: Int): String {
         val sb = StringBuilder()
         var first = true

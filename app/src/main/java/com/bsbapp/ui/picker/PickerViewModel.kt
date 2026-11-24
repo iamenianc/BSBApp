@@ -21,11 +21,15 @@ import kotlinx.coroutines.launch
 
 data class PickerUiState(
     val books: List<BookEntity> = emptyList(),
+    val filteredBooks: List<BookEntity> = emptyList(),
     val bookProgressById: Map<Int, BookProgressEntity> = emptyMap(),
     val canonOrder: CanonOrder = CanonOrder.PROTESTANT,
+    val activeSectionFilter: String = "ALL", // "ALL", "OT", "NT", or Tanakh section
+    val compactGridMode: Boolean = false,
     val selectedBook: BookEntity? = null,
     val selectedBookChapters: List<ChapterEntity> = emptyList(),
     val selectedChapterForVerses: ChapterEntity? = null,
+    val pickVerseMode: Boolean = false,
     val pericopes: List<BlockEntity> = emptyList(),
     val quickRefInput: String = "",
     val parsedQuickRef: ParsedReference? = null,
@@ -52,14 +56,61 @@ class PickerViewModel(
                 val books = bibleRepo.getBooks(settings.canonOrder)
                 _uiState.update { state ->
                     val parsed = ReferenceParser.parse(state.quickRefInput, books)
+                    val sectionReset = if (state.canonOrder != settings.canonOrder) "ALL" else state.activeSectionFilter
                     state.copy(
                         books = books,
                         canonOrder = settings.canonOrder,
+                        activeSectionFilter = sectionReset,
+                        filteredBooks = filterBooks(books, state.quickRefInput, sectionReset, settings.canonOrder),
                         parsedQuickRef = parsed,
                     )
                 }
             }
         }
+    }
+
+    private fun filterBooks(
+        books: List<BookEntity>,
+        rawQuery: String,
+        sectionFilter: String,
+        canonOrder: CanonOrder,
+    ): List<BookEntity> {
+        val bySection = when {
+            sectionFilter == "ALL" -> books
+            canonOrder == CanonOrder.PROTESTANT -> books.filter { it.testament == sectionFilter }
+            else -> books.filter { it.tanakhSection.equals(sectionFilter, ignoreCase = true) }
+        }
+        // Extract alphabetic/leading book prefix (e.g. "1co 13" -> "1co") so live filtering works even with chapter numbers!
+        val qTrim = rawQuery.trim()
+        if (qTrim.isEmpty()) return bySection
+        val bookPortion = qTrim.replace(Regex("""\s+\d.*$"""), "").trim()
+        val compactQ = bookPortion.lowercase().replace(" ", "").replace(".", "")
+        if (compactQ.isEmpty()) return bySection
+
+        return bySection.filter { b ->
+            b.name.lowercase().replace(" ", "").contains(compactQ) ||
+                b.shortName.lowercase().replace(" ", "").contains(compactQ) ||
+                b.code.lowercase().startsWith(compactQ) ||
+                b.toc2.lowercase().replace(" ", "").contains(compactQ) ||
+                b.toc3.lowercase().replace(" ", "").contains(compactQ)
+        }
+    }
+
+    fun setSectionFilter(section: String) {
+        _uiState.update { state ->
+            state.copy(
+                activeSectionFilter = section,
+                filteredBooks = filterBooks(state.books, state.quickRefInput, section, state.canonOrder),
+            )
+        }
+    }
+
+    fun toggleCompactGridMode() {
+        _uiState.update { it.copy(compactGridMode = !it.compactGridMode) }
+    }
+
+    fun togglePickVerseMode() {
+        _uiState.update { it.copy(pickVerseMode = !it.pickVerseMode) }
     }
 
     fun selectBook(book: BookEntity) {
@@ -129,8 +180,13 @@ class PickerViewModel(
     }
 
     fun onQuickRefChanged(input: String) {
-        val books = _uiState.value.books
-        val parsed = ReferenceParser.parse(input, books)
-        _uiState.update { it.copy(quickRefInput = input, parsedQuickRef = parsed) }
+        _uiState.update { state ->
+            val parsed = ReferenceParser.parse(input, state.books)
+            state.copy(
+                quickRefInput = input,
+                parsedQuickRef = parsed,
+                filteredBooks = filterBooks(state.books, input, state.activeSectionFilter, state.canonOrder),
+            )
+        }
     }
 }

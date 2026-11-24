@@ -1,5 +1,6 @@
 package com.bsbapp
 
+import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
 import android.view.KeyEvent
@@ -7,6 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -14,6 +23,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -39,6 +49,7 @@ import com.bsbapp.ui.settings.ColophonScreen
 import com.bsbapp.ui.settings.SettingsScreen
 import com.bsbapp.ui.theme.BsbAppTheme
 import com.bsbapp.ui.theme.LocalBsbPalette
+import com.bsbapp.ui.theme.LocalInstantCutMotion
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.koin.androidx.compose.koinViewModel
 
@@ -63,11 +74,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // Frame-0 dark/light launch background sync (Polish #12):
+        // Prevents a cream flash when the user chose SoftCharcoal / AmoledDark during daytime mode.
+        val launchPrefs = getSharedPreferences(LAUNCH_PREFS_NAME, Context.MODE_PRIVATE)
+        if (launchPrefs.contains(KEY_PAPER_ARGB)) {
+            window.decorView.setBackgroundColor(launchPrefs.getInt(KEY_PAPER_ARGB, Color.TRANSPARENT))
+        }
+
         setContent {
             val readerViewModel: ReaderViewModel = koinViewModel()
             val readerState by readerViewModel.uiState.collectAsStateWithLifecycle()
 
-            // Observe Jetpack WindowManager FoldingFeature for Galaxy Z Flip 6 Tabletop Flex Mode (Refinement 7.2)
             var hingePosture by remember { mutableStateOf(HingePosture()) }
             LaunchedEffect(Unit) {
                 WindowInfoTracker.getOrCreate(this@MainActivity)
@@ -103,6 +120,21 @@ class MainActivity : ComponentActivity() {
 
             BsbAppTheme(settings = readerState.settings) {
                 val palette = LocalBsbPalette.current
+                val instantCut = LocalInstantCutMotion.current
+
+                // Keep window decorView background & synchronous frame-0 launch cache synced with active paper palette
+                LaunchedEffect(palette.paper, palette.isDark) {
+                    val paperArgb = palette.paper.toArgb()
+                    window.decorView.setBackgroundColor(paperArgb)
+                    launchPrefs.edit().putInt(KEY_PAPER_ARGB, paperArgb).apply()
+
+                    val barStyle = if (palette.isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                }
 
                 // Jetpack Navigation 3: developer-owned SnapshotStateList back stack
                 // Launches straight to ReaderRoute (Rule 13: zero splash/dashboard)
@@ -120,23 +152,12 @@ class MainActivity : ComponentActivity() {
                     interceptVolumeKeys = canTurnWithVolumeKeys
                 }
 
-                // True Fullscreen Immersion: hide Android system status & nav bars whenever reading
-                // with chrome dissolved so Portrait & Landscape are 100% distraction-free Scripture.
                 val immersiveFullscreen = isOnReader &&
                     !readerState.chromeVisible &&
                     !readerState.displaySheetVisible &&
                     readerState.activeSelection == null &&
                     readerState.referenceSheet == null &&
                     readerState.noteEditor == null
-
-                LaunchedEffect(palette.isDark) {
-                    val barStyle = if (palette.isDark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    }
-                    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
-                }
 
                 LaunchedEffect(immersiveFullscreen) {
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -155,9 +176,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Editorial NavDisplay transitions honoring LocalInstantCutMotion (E-Ink / Reduced Motion — Polish #12)
                 NavDisplay(
                     backStack = backStack,
                     onBack = { popRoute() },
+                    transitionSpec = {
+                        if (instantCut) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
+                                fadeOut(tween(150))
+                        }
+                    },
+                    popTransitionSpec = {
+                        if (instantCut) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(tween(180)) togetherWith
+                                (fadeOut(tween(170)) + slideOutVertically(tween(190)) { it / 28 })
+                        }
+                    },
+                    predictivePopTransitionSpec = {
+                        if (instantCut) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(tween(180)) togetherWith
+                                (fadeOut(tween(170)) + slideOutVertically(tween(190)) { it / 28 })
+                        }
+                    },
                     entryProvider = { route ->
                         when (route) {
                             is ReaderRoute -> NavEntry(route) {
@@ -249,5 +295,10 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    companion object {
+        private const val LAUNCH_PREFS_NAME = "bsb_launch_theme"
+        private const val KEY_PAPER_ARGB = "paper_argb"
     }
 }

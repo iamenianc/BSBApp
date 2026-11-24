@@ -26,19 +26,24 @@ data class MarginBarSpan(
 
 data class BuiltBlockText(
     val annotated: AnnotatedString,
+    val sliceStart: Int,
+    val sliceEnd: Int,
     /** Maps rendered character indices back to raw block.text character indices. */
     val renderedToRawOffset: IntArray,
-    /** Maps raw block.text indices (0..block.text.length) to rendered character indices. */
+    /** Maps raw block.text indices (0..block.text.length) to rendered character indices within this slice. */
     val rawToRenderedOffset: IntArray,
-    /** Exact line-aligned margin bar highlight spans (multiple bars per block supported — Fix 5). */
+    /** Exact line-aligned margin bar highlight spans (multiple bars per block supported). */
     val marginBarSpans: List<MarginBarSpan>,
+    /** Active selection range in rendered coordinates for drawing subtle on-canvas start/end terminal markers. */
+    val selectionRenderedRange: IntRange?,
 ) {
     fun rawOffsetFor(renderedOffset: Int): Int {
-        if (renderedToRawOffset.isEmpty()) return 0
+        if (renderedToRawOffset.isEmpty()) return sliceStart
         return renderedToRawOffset[renderedOffset.coerceIn(0, renderedToRawOffset.lastIndex)]
     }
 
-    fun renderedOffsetForRaw(rawOffset: Int): Int {
+    fun renderedOffsetForRaw(rawOffset: Int): Int? {
+        if (rawOffset < sliceStart || rawOffset > sliceEnd) return null
         if (rawToRenderedOffset.isEmpty()) return 0
         return rawToRenderedOffset[rawOffset.coerceIn(0, rawToRenderedOffset.lastIndex)]
     }
@@ -47,12 +52,13 @@ data class BuiltBlockText(
 object ScriptureAnnotatedBuilder {
 
     /**
-     * Builds a book-grade AnnotatedString for a USX paragraph block:
-     * - OpenType c2sc true small caps for LORD / GOD
-     * - Automatic Frank Ruhl Libre Hebrew fallback for א-ת
-     * - Optional muted verse numerals
-     * - Update-safe highlights with multi-bar margin span tracking
-     * - Target-verse arrival highlight pulse & active drag/word/multi-verse selection
+     * Builds a book-grade AnnotatedString for a full block or mid-paragraph page slice [sliceStart..sliceEnd).
+     *
+     * - Supports multi-character drop-cap omission [omitLeadingChars] (e.g. "I" = 1, "“B" = 2)
+     *   without shifting `nd` (LORD/GOD small caps) or `wj` (red-letter) offsets by a character.
+     * - Automatic Frank Ruhl Libre Hebrew fallback for א-ת.
+     * - Update-safe highlights with multi-bar margin span tracking.
+     * - Exposes exact rendered selection bounds for on-canvas start/end selection terminal markers.
      */
     fun buildBlockText(
         block: BlockEntity,
@@ -66,10 +72,19 @@ object ScriptureAnnotatedBuilder {
         showVerseNumbers: Boolean,
         activeSelection: ActiveWordSelection?,
         arrivalHighlightVerse: Pair<Int, Int>?,
-        omitLeadingCharForDropCap: Boolean = false,
+        omitLeadingChars: Int = 0,
+        sliceStart: Int = 0,
+        sliceEnd: Int = block.text.length,
+        segmentWordOffset: (VerseSegmentEntity) -> Int = { 0 },
     ): BuiltBlockText {
         val raw = block.text
-        val effectiveStart = if (omitLeadingCharForDropCap && raw.isNotEmpty()) 1 else 0
+        val clampedStart = sliceStart.coerceIn(0, raw.length)
+        val clampedEnd = sliceEnd.coerceIn(clampedStart, raw.length)
+        val effectiveStart = if (clampedStart == 0 && omitLeadingChars > 0) {
+            (clampedStart + omitLeadingChars).coerceIn(clampedStart, clampedEnd)
+        } else {
+            clampedStart
+        }
 
         val verseStarts = if (showVerseNumbers && segments.isNotEmpty()) {
             segments.associateBy { it.startChar }
@@ -78,15 +93,17 @@ object ScriptureAnnotatedBuilder {
         }
 
         val rawToRendered = IntArray(raw.length + 1)
-        val renderedToRawList = ArrayList<Int>(raw.length + 16)
+        val renderedToRawList = ArrayList<Int>((clampedEnd - effectiveStart).coerceAtLeast(0) + 16)
         val marginBars = ArrayList<MarginBarSpan>()
+        var selMinRendered = Int.MAX_VALUE
+        var selMaxRendered = -1
 
         val annotated = buildAnnotatedString {
             var rIdx = 0
             for (i in 0 until effectiveStart) {
                 rawToRendered[i] = 0
             }
-            for (i in effectiveStart until raw.length) {
+            for (i in effectiveStart until clampedEnd) {
                 val seg = verseStarts[i]
                 if (seg != null && seg.segmentIndex == 0) {
                     val label = "${seg.verseNumber}\u00A0"
@@ -111,26 +128,37 @@ object ScriptureAnnotatedBuilder {
                 renderedToRawList.add(i)
                 rIdx++
             }
-            rawToRendered[raw.length] = rIdx
-            renderedToRawList.add(raw.length)
+            for (i in clampedEnd..raw.length) {
+                rawToRendered[i] = rIdx
+            }
+            renderedToRawList.add(clampedEnd)
 
             val totalRendered = length
             fun mapPos(rawIdx: Int): Int =
-                rawToRendered[rawIdx.coerceIn(effectiveStart, raw.length)].coerceIn(0, totalRendered)
+                rawToRendered[rawIdx.coerceIn(effectiveStart, clampedEnd)].coerceIn(0, totalRendered)
 
             // 1. USX inline spans: wj, nd (LORD/GOD true small caps), add/tl/qs
+            // Exact mapping using raw indices so omitLeadingChars (1 or 2) NEVER shifts spans by a character!
             val supportsSmcp = BsbFonts.supportsSmallCapsFeature(fontChoice)
             for (span in inlineSpans) {
-                if (span.endChar <= effectiveStart || span.startChar >= raw.length) continue
-                val s = mapPos(span.startChar)
-                val e = mapPos(span.endChar)
+                if (span.endChar <= effectiveStart || span.startChar >= clampedEnd) continue
+                val clampedSpanStart = maxOf(span.startChar, effectiveStart)
+                val clampedSpanEnd = minOf(span.endChar, clampedEnd)
+                val s = mapPos(clampedSpanStart)
+                val e = mapPos(clampedSpanEnd)
                 if (e <= s) continue
                 when (span.style) {
                     "wj" -> if (redLetterEnabled) {
                         addStyle(SpanStyle(color = palette.accent), s, e)
                     }
                     "nd" -> {
-                        val tailStart = if (span.startChar >= effectiveStart) s + 1 else s
+                        // First letter of LORD/GOD stays full cap ONLY if it was NOT consumed by the drop cap
+                        val tailRawStart = if (span.startChar >= effectiveStart) {
+                            (span.startChar + 1).coerceAtMost(clampedSpanEnd)
+                        } else {
+                            effectiveStart
+                        }
+                        val tailStart = mapPos(tailRawStart)
                         if (e > tailStart) {
                             if (supportsSmcp) {
                                 addStyle(
@@ -161,7 +189,7 @@ object ScriptureAnnotatedBuilder {
 
             // 2. Automatic matching Hebrew serif fallback (Frank Ruhl Libre) for א-ת (Rule 1)
             var hebStart = -1
-            for (i in effectiveStart until raw.length) {
+            for (i in effectiveStart until clampedEnd) {
                 val ch = raw[i]
                 val isHebrew = ch in '\u0590'..'\u05FF'
                 if (isHebrew && hebStart < 0) {
@@ -175,11 +203,11 @@ object ScriptureAnnotatedBuilder {
             }
             if (hebStart >= 0) {
                 val s = mapPos(hebStart)
-                val e = mapPos(raw.length)
+                val e = mapPos(clampedEnd)
                 if (e > s) addStyle(SpanStyle(fontFamily = BsbFonts.frankRuhlHebrew), s, e)
             }
 
-            // 3. Update-safe highlights anchored to verse segments (Rule 17 + Fix 5 multi-bar support)
+            // 3. Update-safe highlights anchored to verse segments
             if (highlights.isNotEmpty() && segments.isNotEmpty()) {
                 for (hl in highlights) {
                     if (hl.chapterNumber != block.chapterNumber) continue
@@ -191,24 +219,44 @@ object ScriptureAnnotatedBuilder {
                         )
                         val isMultiSegmentVerse = (segmentCountByVerse[block.chapterNumber to seg.verseNumber] ?: 1) > 1
                         val localRange = if (hl.startVerse == hl.endVerse) {
-                            AnnotationAnchorResolver.resolveCharRange(
-                                verseText = segText,
-                                startWordIdx = hl.startWordIdx,
-                                endWordIdx = hl.endWordIdx,
-                                prefixQuote = hl.prefixQuote,
-                                exactQuote = hl.exactQuote,
-                                suffixQuote = hl.suffixQuote,
-                                strictQuoteMatch = isMultiSegmentVerse && hl.exactQuote.isNotBlank(),
-                            )
+                            val segTokens = AnnotationAnchorResolver.tokenize(segText)
+                            if (segTokens.isEmpty()) {
+                                null
+                            } else {
+                                val segWordStart = segmentWordOffset(seg)
+                                val segWordEnd = segWordStart + segTokens.lastIndex
+                                val overlapsSegment = hl.startWordIdx <= segWordEnd && hl.endWordIdx >= segWordStart
+                                when {
+                                    overlapsSegment && hl.startWordIdx >= segWordStart && hl.endWordIdx <= segWordEnd -> {
+                                        val localS = hl.startWordIdx - segWordStart
+                                        val localE = hl.endWordIdx - segWordStart
+                                        AnnotationAnchorResolver.resolveCharRange(
+                                            verseText = segText,
+                                            startWordIdx = localS,
+                                            endWordIdx = localE,
+                                            prefixQuote = hl.prefixQuote,
+                                            exactQuote = hl.exactQuote,
+                                            suffixQuote = hl.suffixQuote,
+                                            strictQuoteMatch = isMultiSegmentVerse && hl.exactQuote.isNotBlank(),
+                                        )
+                                    }
+                                    overlapsSegment -> {
+                                        val localS = (hl.startWordIdx - segWordStart).coerceIn(0, segTokens.lastIndex)
+                                        val localE = (hl.endWordIdx - segWordStart).coerceIn(localS, segTokens.lastIndex)
+                                        segTokens[localS].startChar until segTokens[localE].endChar
+                                    }
+                                    else -> null
+                                }
+                            }
                         } else {
                             0 until segText.length
                         } ?: continue
 
                         val absStart = (seg.startChar + localRange.first).coerceIn(0, raw.length)
                         val absEnd = (seg.startChar + localRange.last + 1).coerceIn(absStart, raw.length)
-                        if (absEnd <= effectiveStart || absStart >= raw.length) continue
-                        val rs = mapPos(absStart)
-                        val re = mapPos(absEnd)
+                        if (absEnd <= effectiveStart || absStart >= clampedEnd) continue
+                        val rs = mapPos(maxOf(absStart, effectiveStart))
+                        val re = mapPos(minOf(absEnd, clampedEnd))
                         if (re <= rs) continue
 
                         val pigment = palette.highlightFor(hl.colorKey)
@@ -224,7 +272,7 @@ object ScriptureAnnotatedBuilder {
                             "MARGIN_BAR" -> {
                                 marginBars.add(MarginBarSpan(rs, re, hl.colorKey))
                                 addStyle(
-                                    SpanStyle(background = pigment.wash.copy(alpha = 0.12f)),
+                                    SpanStyle(background = pigment.wash.copy(alpha = 0.10f)),
                                     rs,
                                     re,
                                 )
@@ -248,9 +296,9 @@ object ScriptureAnnotatedBuilder {
             ) {
                 for (seg in segments) {
                     if (seg.verseNumber == arrivalHighlightVerse.second) {
-                        if (seg.endChar <= effectiveStart || seg.startChar >= raw.length) continue
-                        val s = mapPos(seg.startChar)
-                        val e = mapPos(seg.endChar)
+                        if (seg.endChar <= effectiveStart || seg.startChar >= clampedEnd) continue
+                        val s = mapPos(maxOf(seg.startChar, effectiveStart))
+                        val e = mapPos(minOf(seg.endChar, clampedEnd))
                         if (e > s) {
                             addStyle(
                                 SpanStyle(
@@ -274,29 +322,73 @@ object ScriptureAnnotatedBuilder {
                 ) {
                     val rawS = activeSelection.singleBlockRawRange.first
                     val rawE = activeSelection.singleBlockRawRange.last + 1
-                    if (rawE > effectiveStart && rawS < raw.length) {
-                        val s = mapPos(rawS)
-                        val e = mapPos(rawE)
-                        if (e > s) addStyle(SpanStyle(background = palette.selectionBg), s, e)
+                    if (rawE > effectiveStart && rawS < clampedEnd) {
+                        val s = mapPos(maxOf(rawS, effectiveStart))
+                        val e = mapPos(minOf(rawE, clampedEnd))
+                        if (e > s) {
+                            addStyle(SpanStyle(background = palette.selectionBg), s, e)
+                            selMinRendered = minOf(selMinRendered, s)
+                            selMaxRendered = maxOf(selMaxRendered, e)
+                        }
+                    }
+                } else if (!activeSelection.isMultiVerseOrWholeVerse &&
+                    activeSelection.startVerse == activeSelection.endVerse &&
+                    segments.isNotEmpty()
+                ) {
+                    // Single-verse word range that may span multiple poetic blocks (q1 -> q2)
+                    for (seg in segments) {
+                        if (seg.verseNumber != activeSelection.startVerse) continue
+                        val segText = raw.substring(
+                            seg.startChar.coerceIn(0, raw.length),
+                            seg.endChar.coerceIn(0, raw.length),
+                        )
+                        val segTokens = AnnotationAnchorResolver.tokenize(segText)
+                        if (segTokens.isEmpty()) continue
+                        val segWordStart = segmentWordOffset(seg)
+                        val segWordEnd = segWordStart + segTokens.lastIndex
+                        if (activeSelection.startWordIdx <= segWordEnd && activeSelection.endWordIdx >= segWordStart) {
+                            val localS = (activeSelection.startWordIdx - segWordStart).coerceIn(0, segTokens.lastIndex)
+                            val localE = (activeSelection.endWordIdx - segWordStart).coerceIn(localS, segTokens.lastIndex)
+                            val rawS = seg.startChar + segTokens[localS].startChar
+                            val rawE = seg.startChar + segTokens[localE].endChar
+                            if (rawE > effectiveStart && rawS < clampedEnd) {
+                                val s = mapPos(maxOf(rawS, effectiveStart))
+                                val e = mapPos(minOf(rawE, clampedEnd))
+                                if (e > s) {
+                                    addStyle(SpanStyle(background = palette.selectionBg), s, e)
+                                    selMinRendered = minOf(selMinRendered, s)
+                                    selMaxRendered = maxOf(selMaxRendered, e)
+                                }
+                            }
+                        }
                     }
                 } else if (activeSelection.isMultiVerseOrWholeVerse && segments.isNotEmpty()) {
                     for (seg in segments) {
                         if (seg.verseNumber in activeSelection.startVerse..activeSelection.endVerse) {
-                            if (seg.endChar <= effectiveStart || seg.startChar >= raw.length) continue
-                            val s = mapPos(seg.startChar)
-                            val e = mapPos(seg.endChar)
-                            if (e > s) addStyle(SpanStyle(background = palette.selectionBg), s, e)
+                            if (seg.endChar <= effectiveStart || seg.startChar >= clampedEnd) continue
+                            val s = mapPos(maxOf(seg.startChar, effectiveStart))
+                            val e = mapPos(minOf(seg.endChar, clampedEnd))
+                            if (e > s) {
+                                addStyle(SpanStyle(background = palette.selectionBg), s, e)
+                                selMinRendered = minOf(selMinRendered, s)
+                                selMaxRendered = maxOf(selMaxRendered, e)
+                            }
                         }
                     }
                 }
             }
         }
 
+        val selRange = if (selMaxRendered > selMinRendered) selMinRendered until selMaxRendered else null
+
         return BuiltBlockText(
             annotated = annotated,
+            sliceStart = clampedStart,
+            sliceEnd = clampedEnd,
             renderedToRawOffset = renderedToRawList.toIntArray(),
             rawToRenderedOffset = rawToRendered,
             marginBarSpans = marginBars,
+            selectionRenderedRange = selRange,
         )
     }
 

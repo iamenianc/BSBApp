@@ -343,6 +343,104 @@ object EditorialIcons {
         }
     }
 
+    /** Classical editorial dagger (†) for footnote sigla in the right margin. */
+    val DaggerFootnote: ImageVector by lazy {
+        icon("DaggerFootnote") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(12f, 3.5f)
+                verticalLineTo(20.5f)
+                moveTo(7.2f, 8.8f)
+                horizontalLineTo(16.8f)
+            }
+        }
+    }
+
+    /** Classical double-dagger (‡) for cross-reference sigla in the right margin. */
+    val DoubleDaggerCrossRef: ImageVector by lazy {
+        icon("DoubleDaggerCrossRef") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(12f, 3.5f)
+                verticalLineTo(20.5f)
+                moveTo(7.4f, 8.2f)
+                horizontalLineTo(16.6f)
+                moveTo(7.4f, 15.8f)
+                horizontalLineTo(16.6f)
+            }
+        }
+    }
+
+    /** Subtle archival margin-note nib siglum for user notes. */
+    val MarginNoteMark: ImageVector by lazy {
+        icon("MarginNoteMark") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(7f, 4.5f)
+                horizontalLineTo(17f)
+                verticalLineTo(15.5f)
+                lineTo(13.5f, 19.5f)
+                horizontalLineTo(7f)
+                close()
+                moveTo(13.5f, 15.5f)
+                horizontalLineTo(17f)
+            }
+        }
+    }
+
+    val Minus: ImageVector by lazy {
+        icon("Minus") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(5.5f, 12f)
+                horizontalLineTo(18.5f)
+            }
+        }
+    }
+
+    val GridView: ImageVector by lazy {
+        icon("GridView") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 4f); horizontalLineTo(10.5f); verticalLineTo(10.5f); horizontalLineTo(4f); close()
+                moveTo(13.5f, 4f); horizontalLineTo(20f); verticalLineTo(10.5f); horizontalLineTo(13.5f); close()
+                moveTo(4f, 13.5f); horizontalLineTo(10.5f); verticalLineTo(20f); horizontalLineTo(4f); close()
+                moveTo(13.5f, 13.5f); horizontalLineTo(20f); verticalLineTo(20f); horizontalLineTo(13.5f); close()
+            }
+        }
+    }
+
+    val ListView: ImageVector by lazy {
+        icon("ListView") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(4.5f, 6.5f); horizontalLineTo(19.5f)
+                moveTo(4.5f, 12f); horizontalLineTo(19.5f)
+                moveTo(4.5f, 17.5f); horizontalLineTo(19.5f)
+            }
+        }
+    }
+
     val Info: ImageVector by lazy {
         icon("Info") {
             path(

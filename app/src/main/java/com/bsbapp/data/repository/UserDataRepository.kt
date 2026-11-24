@@ -123,8 +123,16 @@ class UserDataRepository(private val dao: UserDao) {
         true
     }
 
+    suspend fun restoreRibbon(ribbon: RibbonEntity) = withContext(Dispatchers.IO) {
+        dao.insertRibbon(ribbon.copy(id = 0))
+    }
+
     suspend fun saveHighlight(highlight: HighlightEntity): Long = withContext(Dispatchers.IO) {
         dao.insertHighlight(highlight)
+    }
+
+    suspend fun restoreHighlight(highlight: HighlightEntity) = withContext(Dispatchers.IO) {
+        dao.insertHighlight(highlight.copy(id = 0))
     }
 
     suspend fun deleteHighlight(id: Long) = withContext(Dispatchers.IO) {
@@ -140,8 +148,16 @@ class UserDataRepository(private val dao: UserDao) {
         }
     }
 
+    suspend fun restoreNote(note: NoteEntity) = withContext(Dispatchers.IO) {
+        dao.insertNote(note.copy(id = 0))
+    }
+
     suspend fun deleteNote(id: Long) = withContext(Dispatchers.IO) {
         dao.deleteNote(id)
+    }
+
+    suspend fun restoreBookmark(bookmark: BookmarkEntity) = withContext(Dispatchers.IO) {
+        dao.insertBookmark(bookmark.copy(id = 0))
     }
 
     suspend fun toggleBookmark(bookId: Int, chapter: Int, verse: Int, label: String): Boolean =

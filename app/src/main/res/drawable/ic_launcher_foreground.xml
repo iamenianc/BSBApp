@@ -4,36 +4,46 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Archival open book emblem with quiet crimson ribbon -->
+    <!-- Refined high-optical-weight open book emblem inside the 66dp adaptive safe zone -->
+    <!-- Soft archival page body fill -->
+    <path
+        android:fillColor="#FAF5EA"
+        android:pathData="M24,31 C33,31 44,33 54,38.5 C64,33 75,31 84,31 L84,74 C75,74 64,76 54,81.5 C44,76 33,74 24,74 Z" />
+    <!-- Subtle inner page-edge shading along the center spine -->
+    <path
+        android:fillColor="#E7DEC9"
+        android:pathData="M54,38.5 C57.5,36.6 60.5,35.3 63,34.5 L63,76.5 C60.5,77.5 57.5,79.2 54,81.5 Z" />
+    <!-- Bold archival book cover outline -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M29,34 C36,34 45,35.5 54,40 C63,35.5 72,34 79,34 L79,71 C72,71 63,72.5 54,77 C45,72.5 36,71 29,71 Z"
-        android:strokeWidth="2.8"
-        android:strokeColor="#2C2620"
+        android:pathData="M24,31 C33,31 44,33 54,38.5 C64,33 75,31 84,31 L84,74 C75,74 64,76 54,81.5 C44,76 33,74 24,74 Z"
+        android:strokeWidth="3.6"
+        android:strokeColor="#2A241E"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
+    <!-- Center book spine -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,40 L54,77"
+        android:pathData="M54,38.5 L54,81.5"
+        android:strokeWidth="3.0"
+        android:strokeColor="#2A241E"
+        android:strokeLineCap="round" />
+    <!-- Left-page editorial text rules -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,44.5 L47,47 M31,53 L47,55.5 M31,61.5 L44.5,63.5"
         android:strokeWidth="2.4"
-        android:strokeColor="#2C2620"
+        android:strokeColor="#6E6353"
         android:strokeLineCap="round" />
-    <!-- Subtle typographic text lines on left page -->
+    <!-- Right-page editorial text rules (below ribbon) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M35,45 L47,47 M35,52 L47,54 M35,59 L45,61"
-        android:strokeWidth="1.6"
-        android:strokeColor="#7A6E5E"
+        android:pathData="M61,55.5 L77,53 M61,63.5 L74.5,61.5"
+        android:strokeWidth="2.4"
+        android:strokeColor="#6E6353"
         android:strokeLineCap="round" />
-    <!-- Subtle typographic text lines on right page -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M61,47 L73,45 M61,54 L73,52 M61,61 L71,59"
-        android:strokeWidth="1.6"
-        android:strokeColor="#7A6E5E"
-        android:strokeLineCap="round" />
-    <!-- Archival rubric bookmark ribbon -->
+    <!-- Bold archival rubric crimson reading ribbon -->
     <path
         android:fillColor="#8A3B2C"
-        android:pathData="M62,36 L67.5,35.3 L67.5,57 L64.75,54 L62,57 Z" />
+        android:pathData="M63.5,32.5 L72,31.6 L72,58.5 L67.75,54.5 L63.5,58.5 Z" />
 </vector>

@@ -27,8 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +53,7 @@ import com.bsbapp.data.prefs.ReadingTheme
 import com.bsbapp.data.repository.BibleRepository
 import com.bsbapp.data.repository.UserDataRepository
 import com.bsbapp.ui.reader.ArchivalSwitchRow
+import com.bsbapp.ui.reader.EditorialSliderControl
 import com.bsbapp.ui.reader.ReaderViewModel
 import com.bsbapp.ui.reader.ThemeSwatchChip
 import com.bsbapp.ui.theme.BsbFonts
@@ -306,76 +305,40 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicText(
-                        text = "Type Size (${settings.fontSizeSp.roundToInt()} sp)",
-                        style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.ink),
-                    )
-                    if (effectiveSp >= 24f) {
-                        BasicText(
-                            text = "Large-Print mode active",
-                            style = TextStyle(fontFamily = fontFamily, fontSize = 11.5.sp, fontStyle = FontStyle.Italic, color = palette.accent),
-                        )
-                    }
-                }
-                Slider(
+                EditorialSliderControl(
+                    label = "Type Size",
+                    valueText = "${settings.fontSizeSp.roundToInt()} sp",
+                    badgeText = if (effectiveSp >= 24f) "Large-Print mode active" else null,
                     value = settings.fontSizeSp,
-                    onValueChange = { readerViewModel.updateFontSize(it) },
                     valueRange = 14f..28f,
-                    steps = 13,
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
-                        inactiveTrackColor = palette.hairline,
-                    ),
+                    stepDelta = 1f,
+                    fontFamily = fontFamily,
+                    onLivePreview = { readerViewModel.previewFontSize(it) },
+                    onCommit = { readerViewModel.updateFontSize(it) },
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    BasicText(
-                        text = "Line Spacing (${String.format("%.2f", settings.lineHeightMultiplier)}×)",
-                        style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.ink),
-                    )
-                }
-                Slider(
+                Spacer(Modifier.height(6.dp))
+                EditorialSliderControl(
+                    label = "Line Spacing",
+                    valueText = "${String.format("%.2f", settings.lineHeightMultiplier)}×",
                     value = settings.lineHeightMultiplier,
-                    onValueChange = { readerViewModel.updateLineHeight(it) },
                     valueRange = 1.45f..1.75f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
-                        inactiveTrackColor = palette.hairline,
-                    ),
+                    stepDelta = 0.05f,
+                    fontFamily = fontFamily,
+                    onLivePreview = { readerViewModel.previewLineHeight(it) },
+                    onCommit = { readerViewModel.updateLineHeight(it) },
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    BasicText(
-                        text = "Page Margins",
-                        style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.ink),
-                    )
-                    BasicText(
-                        text = "${(settings.marginScale * 100).roundToInt()}%",
-                        style = TextStyle(fontFamily = fontFamily, fontSize = 12.5.sp, color = palette.inkMuted),
-                    )
-                }
-                Slider(
+                Spacer(Modifier.height(6.dp))
+                EditorialSliderControl(
+                    label = "Page Margins",
+                    valueText = "${(settings.marginScale * 100).roundToInt()}%",
                     value = settings.marginScale,
-                    onValueChange = { readerViewModel.updateMarginScale(it) },
                     valueRange = 0.75f..1.35f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
-                        inactiveTrackColor = palette.hairline,
-                    ),
+                    stepDelta = 0.05f,
+                    fontFamily = fontFamily,
+                    onLivePreview = { readerViewModel.previewMarginScale(it) },
+                    onCommit = { readerViewModel.updateMarginScale(it) },
                 )
 
                 SettingToggleRow(
@@ -419,32 +382,17 @@ fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
 
                 // Rule 15: Screen brightness kept inside settings sheet rather than overloading page margins
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicText(
-                        text = if (settings.brightnessOverride < 0f) "Screen Brightness (System)" else "Screen Brightness (${(settings.brightnessOverride * 100).roundToInt()}%)",
-                        style = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, color = palette.ink),
-                    )
-                    if (settings.brightnessOverride >= 0f) {
-                        BasicText(
-                            text = "Reset",
-                            style = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, color = palette.accent),
-                            modifier = Modifier.clickable { readerViewModel.updateBrightnessOverride(-1f) }.padding(4.dp),
-                        )
-                    }
-                }
-                Slider(
+                EditorialSliderControl(
+                    label = "Screen Brightness",
+                    valueText = if (settings.brightnessOverride < 0f) "System" else "${(settings.brightnessOverride * 100).roundToInt()}%",
                     value = if (settings.brightnessOverride < 0f) 0.5f else settings.brightnessOverride,
-                    onValueChange = { readerViewModel.updateBrightnessOverride(it) },
                     valueRange = 0.05f..1.0f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
-                        inactiveTrackColor = palette.hairline,
-                    ),
+                    stepDelta = null,
+                    fontFamily = fontFamily,
+                    resetLabel = if (settings.brightnessOverride >= 0f) "Reset" else null,
+                    onReset = { readerViewModel.updateBrightnessOverride(-1f) },
+                    onLivePreview = { readerViewModel.previewBrightnessOverride(it) },
+                    onCommit = { readerViewModel.updateBrightnessOverride(it) },
                 )
 
                 SettingToggleRow(
