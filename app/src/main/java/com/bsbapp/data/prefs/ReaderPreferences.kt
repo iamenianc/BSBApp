@@ -102,6 +102,7 @@ data class ReaderSettingsSnapshot(
     val showSectionHeadings: Boolean = false,
     val eInkMode: Boolean = false,
     val volumeKeyPageTurn: Boolean = false,
+    val pinchToResizeFont: Boolean = true,
     val lastHighlightStyle: String = "WASH",
     val canonOrder: String = CanonOrder.PROTESTANT.name,
     val copyFormat: String = CopyFormat.WITH_CITATION.name,
@@ -130,6 +131,7 @@ data class ReaderSettings(
     val showSectionHeadings: Boolean = false,
     val eInkMode: Boolean = false,
     val volumeKeyPageTurn: Boolean = false,
+    val pinchToResizeFont: Boolean = true,
     val lastHighlightStyle: String = "WASH",
     val canonOrder: CanonOrder = CanonOrder.PROTESTANT,
     val copyFormat: CopyFormat = CopyFormat.WITH_CITATION,
@@ -157,6 +159,7 @@ data class ReaderSettings(
         showSectionHeadings = showSectionHeadings,
         eInkMode = eInkMode,
         volumeKeyPageTurn = volumeKeyPageTurn,
+        pinchToResizeFont = pinchToResizeFont,
         lastHighlightStyle = lastHighlightStyle,
         canonOrder = canonOrder.name,
         copyFormat = copyFormat.name,
@@ -170,7 +173,38 @@ data class ReaderSettings(
     )
 }
 
-class ReaderPreferencesRepository(private val context: Context) {
+interface ReaderPreferencesStore {
+    val settingsFlow: Flow<ReaderSettings>
+    suspend fun currentSettings(): ReaderSettings
+    suspend fun restoreFromSnapshot(snapshot: ReaderSettingsSnapshot)
+    suspend fun updateTheme(theme: ReadingTheme)
+    suspend fun setFollowSystemTheme(enabled: Boolean)
+    suspend fun setPreferredLightDarkThemes(light: ReadingTheme, dark: ReadingTheme)
+    suspend fun updateFontChoice(choice: FontChoice)
+    suspend fun updateFontSize(sizeSp: Float)
+    suspend fun updateLineHeight(multiplier: Float)
+    suspend fun updateMarginScale(scale: Float)
+    suspend fun updateReadingMode(mode: ReadingMode)
+    suspend fun updateRedLetter(enabled: Boolean)
+    suspend fun updateJustifyText(enabled: Boolean)
+    suspend fun updateShowVerseNumbers(enabled: Boolean)
+    suspend fun updateShowSectionHeadings(enabled: Boolean)
+    suspend fun updateEInkMode(enabled: Boolean)
+    suspend fun updateVolumeKeyPageTurn(enabled: Boolean)
+    suspend fun updatePinchToResizeFont(enabled: Boolean)
+    suspend fun updateLastHighlightStyle(styleKey: String)
+    suspend fun updateCanonOrder(order: CanonOrder)
+    suspend fun updateCopyFormat(format: CopyFormat)
+    suspend fun updateKeepScreenAwake(enabled: Boolean)
+    suspend fun updateBrightnessOverride(value: Float)
+    suspend fun updateChapterNumeralStyle(style: ChapterNumeralStyle)
+    suspend fun updatePageTapMode(mode: PageTapMode)
+    suspend fun updatePickerCompactGrid(compact: Boolean)
+    suspend fun updatePickerPickVerseMode(enabled: Boolean)
+    suspend fun saveLastRead(position: LastReadPosition)
+}
+
+class ReaderPreferencesRepository(private val context: Context) : ReaderPreferencesStore {
 
     private object Keys {
         val THEME = stringPreferencesKey("theme")
@@ -188,6 +222,7 @@ class ReaderPreferencesRepository(private val context: Context) {
         val SHOW_SECTION_HEADINGS = booleanPreferencesKey("show_section_headings")
         val EINK_MODE = booleanPreferencesKey("eink_mode")
         val VOLUME_KEY_PAGE_TURN = booleanPreferencesKey("volume_key_page_turn")
+        val PINCH_TO_RESIZE_FONT = booleanPreferencesKey("pinch_to_resize_font")
         val LAST_HIGHLIGHT_STYLE = stringPreferencesKey("last_highlight_style")
         val CANON_ORDER = stringPreferencesKey("canon_order")
         val COPY_FORMAT = stringPreferencesKey("copy_format")
@@ -207,7 +242,7 @@ class ReaderPreferencesRepository(private val context: Context) {
         val LAST_CHAR_OFFSET = intPreferencesKey("last_char_offset")
     }
 
-    val settingsFlow: Flow<ReaderSettings> = context.readerDataStore.data.map { prefs ->
+    override val settingsFlow: Flow<ReaderSettings> = context.readerDataStore.data.map { prefs ->
         ReaderSettings(
             theme = enumOrDefault(prefs[Keys.THEME], ReadingTheme.WARM_CREAM),
             followSystemTheme = prefs[Keys.FOLLOW_SYSTEM_THEME] ?: false,
@@ -233,6 +268,7 @@ class ReaderPreferencesRepository(private val context: Context) {
             showSectionHeadings = prefs[Keys.SHOW_SECTION_HEADINGS] ?: false,
             eInkMode = prefs[Keys.EINK_MODE] ?: false,
             volumeKeyPageTurn = prefs[Keys.VOLUME_KEY_PAGE_TURN] ?: false,
+            pinchToResizeFont = prefs[Keys.PINCH_TO_RESIZE_FONT] ?: true,
             lastHighlightStyle = prefs[Keys.LAST_HIGHLIGHT_STYLE] ?: "WASH",
             canonOrder = enumOrDefault(prefs[Keys.CANON_ORDER], CanonOrder.PROTESTANT),
             copyFormat = enumOrDefault(prefs[Keys.COPY_FORMAT], CopyFormat.WITH_CITATION),
@@ -254,9 +290,9 @@ class ReaderPreferencesRepository(private val context: Context) {
         )
     }
 
-    suspend fun currentSettings(): ReaderSettings = settingsFlow.first()
+    override suspend fun currentSettings(): ReaderSettings = settingsFlow.first()
 
-    suspend fun restoreFromSnapshot(snapshot: ReaderSettingsSnapshot) {
+    override suspend fun restoreFromSnapshot(snapshot: ReaderSettingsSnapshot) {
         context.readerDataStore.edit {
             it[Keys.THEME] = enumOrDefault(snapshot.theme, ReadingTheme.WARM_CREAM).name
             it[Keys.FOLLOW_SYSTEM_THEME] = snapshot.followSystemTheme
@@ -282,6 +318,7 @@ class ReaderPreferencesRepository(private val context: Context) {
             it[Keys.SHOW_SECTION_HEADINGS] = snapshot.showSectionHeadings
             it[Keys.EINK_MODE] = snapshot.eInkMode
             it[Keys.VOLUME_KEY_PAGE_TURN] = snapshot.volumeKeyPageTurn
+            it[Keys.PINCH_TO_RESIZE_FONT] = snapshot.pinchToResizeFont
             it[Keys.LAST_HIGHLIGHT_STYLE] = snapshot.lastHighlightStyle.ifBlank { "WASH" }
             it[Keys.CANON_ORDER] = enumOrDefault(snapshot.canonOrder, CanonOrder.PROTESTANT).name
             it[Keys.COPY_FORMAT] = enumOrDefault(snapshot.copyFormat, CopyFormat.WITH_CITATION).name
@@ -301,111 +338,115 @@ class ReaderPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateTheme(theme: ReadingTheme) {
+    override suspend fun updateTheme(theme: ReadingTheme) {
         context.readerDataStore.edit {
             it[Keys.THEME] = theme.name
             it[Keys.FOLLOW_SYSTEM_THEME] = false
         }
     }
 
-    suspend fun setFollowSystemTheme(enabled: Boolean) {
+    override suspend fun setFollowSystemTheme(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.FOLLOW_SYSTEM_THEME] = enabled }
     }
 
-    suspend fun setPreferredLightDarkThemes(light: ReadingTheme, dark: ReadingTheme) {
+    override suspend fun setPreferredLightDarkThemes(light: ReadingTheme, dark: ReadingTheme) {
         context.readerDataStore.edit {
             it[Keys.LIGHT_THEME] = light.name
             it[Keys.DARK_THEME] = dark.name
         }
     }
 
-    suspend fun updateFontChoice(choice: FontChoice) {
+    override suspend fun updateFontChoice(choice: FontChoice) {
         context.readerDataStore.edit { it[Keys.FONT_CHOICE] = choice.name }
     }
 
-    suspend fun updateFontSize(sizeSp: Float) {
+    override suspend fun updateFontSize(sizeSp: Float) {
         context.readerDataStore.edit {
             it[Keys.FONT_SIZE_SP] = sizeSp.coerceIn(ReaderBounds.MIN_FONT_SIZE_SP, ReaderBounds.MAX_FONT_SIZE_SP)
         }
     }
 
-    suspend fun updateLineHeight(multiplier: Float) {
+    override suspend fun updateLineHeight(multiplier: Float) {
         context.readerDataStore.edit {
             it[Keys.LINE_HEIGHT] = multiplier.coerceIn(ReaderBounds.MIN_LINE_HEIGHT, ReaderBounds.MAX_LINE_HEIGHT)
         }
     }
 
-    suspend fun updateMarginScale(scale: Float) {
+    override suspend fun updateMarginScale(scale: Float) {
         context.readerDataStore.edit {
             it[Keys.MARGIN_SCALE] = scale.coerceIn(ReaderBounds.MIN_MARGIN_SCALE, ReaderBounds.MAX_MARGIN_SCALE)
         }
     }
 
-    suspend fun updateReadingMode(mode: ReadingMode) {
+    override suspend fun updateReadingMode(mode: ReadingMode) {
         context.readerDataStore.edit { it[Keys.READING_MODE] = mode.name }
     }
 
-    suspend fun updateRedLetter(enabled: Boolean) {
+    override suspend fun updateRedLetter(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.RED_LETTER] = enabled }
     }
 
-    suspend fun updateJustifyText(enabled: Boolean) {
+    override suspend fun updateJustifyText(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.JUSTIFY_TEXT] = enabled }
     }
 
-    suspend fun updateShowVerseNumbers(enabled: Boolean) {
+    override suspend fun updateShowVerseNumbers(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.SHOW_VERSE_NUMBERS] = enabled }
     }
 
-    suspend fun updateShowSectionHeadings(enabled: Boolean) {
+    override suspend fun updateShowSectionHeadings(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.SHOW_SECTION_HEADINGS] = enabled }
     }
 
-    suspend fun updateEInkMode(enabled: Boolean) {
+    override suspend fun updateEInkMode(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.EINK_MODE] = enabled }
     }
 
-    suspend fun updateVolumeKeyPageTurn(enabled: Boolean) {
+    override suspend fun updateVolumeKeyPageTurn(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.VOLUME_KEY_PAGE_TURN] = enabled }
     }
 
-    suspend fun updateLastHighlightStyle(styleKey: String) {
+    override suspend fun updatePinchToResizeFont(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.PINCH_TO_RESIZE_FONT] = enabled }
+    }
+
+    override suspend fun updateLastHighlightStyle(styleKey: String) {
         context.readerDataStore.edit { it[Keys.LAST_HIGHLIGHT_STYLE] = styleKey }
     }
 
-    suspend fun updateCanonOrder(order: CanonOrder) {
+    override suspend fun updateCanonOrder(order: CanonOrder) {
         context.readerDataStore.edit { it[Keys.CANON_ORDER] = order.name }
     }
 
-    suspend fun updateCopyFormat(format: CopyFormat) {
+    override suspend fun updateCopyFormat(format: CopyFormat) {
         context.readerDataStore.edit { it[Keys.COPY_FORMAT] = format.name }
     }
 
-    suspend fun updateKeepScreenAwake(enabled: Boolean) {
+    override suspend fun updateKeepScreenAwake(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.KEEP_SCREEN_AWAKE] = enabled }
     }
 
-    suspend fun updateBrightnessOverride(value: Float) {
+    override suspend fun updateBrightnessOverride(value: Float) {
         context.readerDataStore.edit { it[Keys.BRIGHTNESS_OVERRIDE] = value }
     }
 
-    suspend fun updateChapterNumeralStyle(style: ChapterNumeralStyle) {
+    override suspend fun updateChapterNumeralStyle(style: ChapterNumeralStyle) {
         context.readerDataStore.edit { it[Keys.CHAPTER_NUMERAL_STYLE] = style.name }
     }
 
-    suspend fun updatePageTapMode(mode: PageTapMode) {
+    override suspend fun updatePageTapMode(mode: PageTapMode) {
         context.readerDataStore.edit { it[Keys.PAGE_TAP_MODE] = mode.name }
     }
 
-    suspend fun updatePickerCompactGrid(compact: Boolean) {
+    override suspend fun updatePickerCompactGrid(compact: Boolean) {
         context.readerDataStore.edit { it[Keys.PICKER_COMPACT_GRID] = compact }
     }
 
-    suspend fun updatePickerPickVerseMode(enabled: Boolean) {
+    override suspend fun updatePickerPickVerseMode(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.PICKER_PICK_VERSE_MODE] = enabled }
     }
 
-    suspend fun saveLastRead(position: LastReadPosition) {
+    override suspend fun saveLastRead(position: LastReadPosition) {
         context.readerDataStore.edit {
             it[Keys.LAST_BOOK_ID] = position.bookId
             it[Keys.LAST_BOOK_NAME] = position.bookName

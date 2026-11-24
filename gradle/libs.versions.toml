@@ -1,7 +1,7 @@
 [versions]
-agp = "8.9.1"
-kotlin = "2.1.21"
-ksp = "2.1.21-2.0.1"
+agp = "9.5.2"
+kotlin = "2.4.21"
+ksp = "2.3.14"
 coreKtx = "1.16.0"
 activityCompose = "1.10.1"
 lifecycle = "2.9.0"
@@ -63,7 +63,6 @@ androidx-test-espresso-core = { group = "androidx.test.espresso", name = "espres
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

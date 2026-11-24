@@ -76,6 +76,7 @@ class BsbAppInstrumentedTest {
         prefsRepo.updateFontChoice(com.bsbapp.data.prefs.FontChoice.EB_GARAMOND)
         prefsRepo.updateFontSize(20f)
         prefsRepo.updateVolumeKeyPageTurn(true)
+        prefsRepo.updatePinchToResizeFont(false)
         userRepo.recordBookProgress(23, 42, 1) // Isaiah 42:1
 
         val jhn3_16 = VerseId.of(43, 3, 16)
@@ -118,10 +119,12 @@ class BsbAppInstrumentedTest {
         // Change prefs then restore from JSON backup and verify preferences + bookProgress restored atomically
         prefsRepo.updateFontChoice(com.bsbapp.data.prefs.FontChoice.LITERATA)
         prefsRepo.updateVolumeKeyPageTurn(false)
+        prefsRepo.updatePinchToResizeFont(true)
         val restoreResult = userRepo.importLosslessJson(jsonBackup, prefsRepo)
         assertTrue(restoreResult.isSuccess)
         assertEquals(com.bsbapp.data.prefs.FontChoice.EB_GARAMOND, prefsRepo.currentSettings().fontChoice)
         assertEquals(20f, prefsRepo.currentSettings().fontSizeSp, 0.01f)
         assertTrue(prefsRepo.currentSettings().volumeKeyPageTurn)
+        assertEquals(false, prefsRepo.currentSettings().pinchToResizeFont)
     }
 }

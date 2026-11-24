@@ -20,6 +20,42 @@ data class BookRawBundle(
     val crossRefs: List<CrossRefEntity>,
 )
 
+interface BibleStore {
+    fun getMeta(): Map<String, String>
+    fun getBooksProtestant(): List<BookEntity>
+    fun getHeadingsForBook(bookId: Int): List<BlockEntity>
+    fun loadBookBundle(bookId: Int): BookRawBundle
+    fun getOmittedVerse(bookId: Int, chapterNumber: Int, verseNumber: Int): OmittedVerseEntity?
+    fun getVersesInRange(
+        bookId: Int,
+        startChapter: Int,
+        startVerse: Int,
+        endChapter: Int,
+        endVerse: Int,
+        limit: Int = 50,
+    ): List<VerseEntity>
+    fun getVersesForCrossRefsBatch(
+        crossRefs: List<CrossRefEntity>,
+        maxVersesPerRef: Int = 20,
+    ): Map<Int, List<VerseEntity>>
+    fun searchFtsVerses(
+        ftsExpr: String,
+        testament: String?,
+        genre: String?,
+        bookId: Int?,
+        caseSensitiveGlobPatterns: List<String>,
+        limit: Int,
+    ): List<SearchHitRow>
+    fun searchFtsWindows(
+        ftsExpr: String,
+        testament: String?,
+        genre: String?,
+        bookId: Int?,
+        caseSensitiveGlobPatterns: List<String>,
+        limit: Int,
+    ): List<SearchHitRow>
+}
+
 /**
  * Direct read-only SQLite store over bundled assets/bsb.db.gzip using BundledSQLiteDriver.
  *
@@ -29,7 +65,7 @@ data class BookRawBundle(
  * - Single-lock loadBookBundle() & batch cross-ref preview loading eliminate lock thrashing.
  * - Case-sensitive FTS5 queries push SQLite GLOB filters before LIMIT to prevent BM25 starvation.
  */
-class BibleSqliteStore(context: Context) {
+class BibleSqliteStore(context: Context) : BibleStore {
 
     private val appContext: Context = context.applicationContext
     private val driver = BundledSQLiteDriver()
@@ -76,13 +112,13 @@ class BibleSqliteStore(context: Context) {
         }
     }
 
-    fun getMeta(): Map<String, String> = withConnection { conn ->
+    override fun getMeta(): Map<String, String> = withConnection { conn ->
         conn.queryList("SELECT meta_key, meta_value FROM db_meta") { s ->
             s.getText(0) to s.getText(1)
         }.toMap()
     }
 
-    fun getBooksProtestant(): List<BookEntity> = withConnection { conn ->
+    override fun getBooksProtestant(): List<BookEntity> = withConnection { conn ->
         conn.queryList(
             """
             SELECT id, code, name, short_name, toc1, toc2, toc3, mt1, mt2,
@@ -93,7 +129,7 @@ class BibleSqliteStore(context: Context) {
         ) { readBook(it) }
     }
 
-    fun getHeadingsForBook(bookId: Int): List<BlockEntity> = withConnection { conn ->
+    override fun getHeadingsForBook(bookId: Int): List<BlockEntity> = withConnection { conn ->
         conn.queryList(
             """
             SELECT id, book_id, chapter_number, block_index, style, text,
@@ -108,7 +144,7 @@ class BibleSqliteStore(context: Context) {
     /**
      * Loads all 7 tables for a book under a single synchronized connection acquisition.
      */
-    fun loadBookBundle(bookId: Int): BookRawBundle = withConnection { conn ->
+    override fun loadBookBundle(bookId: Int): BookRawBundle = withConnection { conn ->
         val book = conn.querySingleOrNull(
             """
             SELECT id, code, name, short_name, toc1, toc2, toc3, mt1, mt2,
@@ -256,7 +292,7 @@ class BibleSqliteStore(context: Context) {
         BookRawBundle(book, chapters, blocks, segments, spans, footnotes, crossRefs)
     }
 
-    fun getOmittedVerse(bookId: Int, chapterNumber: Int, verseNumber: Int): OmittedVerseEntity? =
+    override fun getOmittedVerse(bookId: Int, chapterNumber: Int, verseNumber: Int): OmittedVerseEntity? =
         withConnection { conn ->
             conn.querySingleOrNull(
                 """
@@ -282,13 +318,13 @@ class BibleSqliteStore(context: Context) {
             }
         }
 
-    fun getVersesInRange(
+    override fun getVersesInRange(
         bookId: Int,
         startChapter: Int,
         startVerse: Int,
         endChapter: Int,
         endVerse: Int,
-        limit: Int = 50,
+        limit: Int,
     ): List<VerseEntity> = withConnection { conn ->
         queryVersesInRangeInternal(conn, bookId, startChapter, startVerse, endChapter, endVerse, limit)
     }
@@ -296,9 +332,9 @@ class BibleSqliteStore(context: Context) {
     /**
      * Batch-loads verse previews for a list of cross-references under a single lock acquisition.
      */
-    fun getVersesForCrossRefsBatch(
+    override fun getVersesForCrossRefsBatch(
         crossRefs: List<CrossRefEntity>,
-        maxVersesPerRef: Int = 20,
+        maxVersesPerRef: Int,
     ): Map<Int, List<VerseEntity>> = withConnection { conn ->
         val map = LinkedHashMap<Int, List<VerseEntity>>(crossRefs.size)
         for (xref in crossRefs) {
@@ -358,7 +394,7 @@ class BibleSqliteStore(context: Context) {
         }
     }
 
-    fun searchFtsVerses(
+    override fun searchFtsVerses(
         ftsExpr: String,
         testament: String?,
         genre: String?,
@@ -422,7 +458,7 @@ class BibleSqliteStore(context: Context) {
         }
     }
 
-    fun searchFtsWindows(
+    override fun searchFtsWindows(
         ftsExpr: String,
         testament: String?,
         genre: String?,

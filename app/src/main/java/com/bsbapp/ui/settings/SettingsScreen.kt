@@ -538,6 +538,13 @@ fun SettingsScreen(
                     onToggle = { readerViewModel.updateVolumeKeyPageTurn(it) },
                 )
                 SettingToggleRow(
+                    title = "Pinch to Resize Text",
+                    subtitle = "Use two-finger pinch gestures on the reading page to adjust type size",
+                    checked = settings.pinchToResizeFont,
+                    fontFamily = fontFamily,
+                    onToggle = { readerViewModel.updatePinchToResizeFont(it) },
+                )
+                SettingToggleRow(
                     title = "Keep Screen Gently Awake",
                     subtitle = "Stays lit while reading and yields to system idle timeout when paused",
                     checked = settings.keepScreenAwake,

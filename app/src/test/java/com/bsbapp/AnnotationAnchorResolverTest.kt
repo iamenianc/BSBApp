@@ -160,4 +160,42 @@ class AnnotationAnchorResolverTest {
         // q1 has 5 words ("The", "LORD", "is", "my", "shepherd;"), so q2 starts at word index 5
         assertEquals(5, content.wordOffsetForSegment(seg2))
     }
+
+    @Test
+    fun findWordAtCharAndSubsequenceFallbackHandleEdgeCases() {
+        assertNull(AnnotationAnchorResolver.findWordAtChar("", 0))
+        assertNull(AnnotationAnchorResolver.findWordAtChar("   \t  ", 2))
+
+        val text = "Grace   and peace"
+        // Negative offset clamps to first word; past-end clamps to last word
+        assertEquals("Grace", AnnotationAnchorResolver.findWordAtChar(text, -5)?.text)
+        assertEquals("peace", AnnotationAnchorResolver.findWordAtChar(text, 999)?.text)
+        // Whitespace between "Grace" (0..5) and "and" (8..11): offset 6 is nearer to "Grace" (dist 1 vs 2)
+        assertEquals("Grace", AnnotationAnchorResolver.findWordAtChar(text, 6)?.text)
+        assertEquals("and", AnnotationAnchorResolver.findWordAtChar(text, 7)?.text)
+
+        // Empty verse returns null; empty exactQuote falls back to direct word range
+        assertNull(AnnotationAnchorResolver.resolveCharRange("", 0, 0, "", "Grace", ""))
+        val directFallback = AnnotationAnchorResolver.resolveCharRange(text, 1, 2, "", "", "")
+        assertEquals("and peace", text.substring(directFallback!!))
+
+        // Punctuation drift breaks raw indexOf but token-level subsequence fallback still recovers the exact words
+        val punctuated = "Truly, Paul’s grace, and peace abounds."
+        val subseq = AnnotationAnchorResolver.resolveCharRange(
+            verseText = punctuated,
+            startWordIdx = 0,
+            endWordIdx = 1,
+            prefixQuote = "",
+            exactQuote = "Paul's grace",
+            suffixQuote = "",
+            strictQuoteMatch = true,
+        )
+        assertNotNull(subseq)
+        assertEquals("Paul’s grace,", punctuated.substring(subseq!!))
+
+        // Non-strict mode falls back to direct indices when text completely changed; strict mode returns null
+        val changed = "Completely different verse wording altogether."
+        assertNotNull(AnnotationAnchorResolver.resolveCharRange(changed, 1, 2, "", "missing phrase", "", strictQuoteMatch = false))
+        assertNull(AnnotationAnchorResolver.resolveCharRange(changed, 1, 2, "", "missing phrase", "", strictQuoteMatch = true))
+    }
 }

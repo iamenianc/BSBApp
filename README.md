@@ -10,10 +10,10 @@ An offline Android Bible reading app.
 
 ## Tech Stack
 
-- **Language & UI:** Kotlin 2.x, Jetpack Compose, Material 3, Jetpack Navigation 3
+- **Language & UI:** Kotlin 2.4, Jetpack Compose, Material 3, Jetpack Navigation 3
 - **Architecture & DI:** MVVM + Unidirectional Data Flow (`StateFlow`), Koin
 - **Offline Data & Search:** Build-time USX 3.1 → gzipped SQLite compiler (`assets/bsb.db.gzip`), direct `BundledSQLiteDriver` (`BibleSqliteStore`) + contentless FTS5 (`verses_fts` + 2-verse `search_windows_fts`), separate `BBCCCVVV`-keyed Room `user.db` + Preferences DataStore + lossless JSON/Markdown backup
-- **Build & Tooling:** Gradle Kotlin DSL, Version Catalog, KSP, AGP (`compileSdk 36`, `targetSdk 35`, `minSdk 26`, JDK 17, `arm64-v8a` release ABI filter)
+- **Build & Tooling:** Gradle 9.6 (Kotlin DSL), AGP 9.5 (built-in Kotlin), Version Catalog, KSP2 (`compileSdk 36`, `targetSdk 35`, `minSdk 26`, JDK 17, `arm64-v8a` release ABI filter)
 
 See [docs/tech-stack.md](docs/tech-stack.md) for the full architecture, data pipeline, and rationale.
 
@@ -23,7 +23,6 @@ See [docs/tech-stack.md](docs/tech-stack.md) for the full architecture, data pip
 - `bsb_usx.zip` — USX 3.1 source data for the Berean Standard Bible (BSB)
 - `tools/` — `build_bible_db.py` (USX → `assets/bsb.db.gzip` compiler) and `verify_bible_db.py` (integrity & FTS5 suite)
 - `app/` — Android app source (`com.bsbapp`), bundled `assets/bsb.db.gzip`, fonts/OFL licenses, and unit/instrumented tests
-- `docs/reading-design-rules.md` — Authoritative typography, USX genre rendering, accessibility, and offline UX rules
 - `docs/tech-stack.md` — Implemented tech stack, storage architecture, and project layout
 - `docs/usx-reference/` — Official USX 3.1 format reference documentation and RELAX NG schemas
 

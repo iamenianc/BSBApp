@@ -337,4 +337,61 @@ class BookPaginatorTest {
             psaMargin.pages.size > singleRes.pages.size,
         )
     }
+
+    @Test
+    fun paginatorHandlesEmptyBooksHiddenHeadingAnchorsLeadingStanzaBreaksAndRangeFormatting() {
+        // 1. Empty / all-filtered book returns complete empty result
+        val onlyParallelRef = syntheticBook(listOf(block(1, 1, "r", "(Parallel)").copy(isParallelRef = 1)))
+        val cal = BookPaginator.defaultCalibratedMetrics(onlyParallelRef.book, defaultSettings, defaultMetrics)
+        val emptyRes = BookPaginator.paginateFullBookSync(
+            onlyParallelRef, defaultSettings, defaultMetrics, cal, emptyList(), emptySet(), 340f, 440f, true, 1
+        )
+        assertTrue(emptyRes.pages.isEmpty())
+        assertTrue(emptyRes.isFullBookComplete)
+        assertEquals(0, BookPaginator.findAnchoredPageIndex(emptyList(), 1))
+
+        // 2. Hidden heading anchorBlockId snaps to next visible block in same chapter (not book start)
+        val noHeadingSettings = ReaderSettings(showSectionHeadings = false)
+        val ch1Block = block(10, 1, "p", "Chapter 1 text.", startVerse = 1, endVerse = 1)
+        val ch2Heading = block(20, 2, "s1", "Chapter 2 Heading", startVerse = 1, endVerse = 1, isHeading = 1)
+        val ch2Block = block(21, 2, "p", "Chapter 2 content.", startVerse = 1, endVerse = 1)
+        val hiddenHeadingBook = syntheticBook(listOf(ch1Block, ch2Heading, ch2Block))
+        val snapped = BookPaginator.buildAnchoredPageImmediate(
+            hiddenHeadingBook, noHeadingSettings, defaultMetrics, cal, emptyList(), emptySet(),
+            columnWidthDp = 340f, pageHeightDp = 440f, narrowPortrait = true, anchorBlockId = 20,
+        )
+        assertEquals(21, snapped.pages.single().slices.first().block.id)
+
+        // 3. Leading stanza break "b" at start of book/page is skipped (never creates wasted top blank)
+        val leadingBreakBook = syntheticBook(
+            listOf(
+                block(1, 1, "b", "", startVerse = null, endVerse = null),
+                block(2, 1, "q1", "Blessed is the man.", startVerse = 1, endVerse = 1),
+            )
+        )
+        val breakRes = BookPaginator.paginateFullBookSync(
+            leadingBreakBook, defaultSettings, defaultMetrics, cal, emptyList(), emptySet(), 340f, 440f, true, 2
+        )
+        assertEquals(listOf(2), breakRes.pages.single().blocks.map { it.id })
+
+        // 4. BookPage.formatVerseRange formats single verse, same-chapter range, and cross-chapter range
+        val pSingle = breakRes.pages.single()
+        assertEquals("1:1", pSingle.formatVerseRange())
+        assertEquals("1:1–5", pSingle.copy(endVerse = 5).formatVerseRange())
+        assertEquals("1:18–2:3", pSingle.copy(startVerse = 18, endChapter = 2, endVerse = 3).formatVerseRange())
+
+        // 5. computeWrappedLineEnds handles explicit newlines and unbroken long tokens
+        val nlEnds = BookPaginator.computeWrappedLineEnds("Alpha\nBeta", 0, 10, charsPerLine = 40f)
+        assertEquals(2, nlEnds.size)
+        assertEquals("Alpha", "Alpha\nBeta".substring(0, nlEnds[0]))
+
+        val longWord = "Supercalifragilisticexpialidocious"
+        val forcedBreak = BookPaginator.computeWrappedLineEnds(longWord, 0, longWord.length, charsPerLine = 12f)
+        assertTrue(forcedBreak.size >= 2)
+        assertEquals(longWord.length, forcedBreak.last())
+
+        // 6. chooseSafeSplitLines allows 1 line on empty page when >= 3 lines remain
+        assertEquals(1, BookPaginator.chooseSafeSplitLines(maxFitLines = 1, totalRemainingLines = 3, allowSingleOnEmptyPage = true))
+        assertEquals(5, BookPaginator.chooseSafeSplitLines(maxFitLines = 6, totalRemainingLines = 5, allowSingleOnEmptyPage = false))
+    }
 }

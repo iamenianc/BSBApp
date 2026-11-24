@@ -1,6 +1,6 @@
 package com.bsbapp.data.repository
 
-import com.bsbapp.data.bible.BibleSqliteStore
+import com.bsbapp.data.bible.BibleStore
 import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
 import com.bsbapp.data.bible.ChapterEntity
@@ -10,6 +10,7 @@ import com.bsbapp.data.bible.InlineSpanEntity
 import com.bsbapp.data.bible.VerseEntity
 import com.bsbapp.data.bible.VerseSegmentEntity
 import com.bsbapp.data.prefs.CanonOrder
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -211,7 +212,10 @@ data class CrossRefPreview(
     val isTruncated: Boolean = false,
 )
 
-class BibleRepository(private val store: BibleSqliteStore) {
+class BibleRepository(
+    private val store: BibleStore,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val cacheMutex = Mutex()
@@ -225,12 +229,12 @@ class BibleRepository(private val store: BibleSqliteStore) {
     @Volatile
     private var cachedBooksById: Map<Int, BookEntity>? = null
 
-    suspend fun getMeta(): Map<String, String> = withContext(Dispatchers.IO) {
+    suspend fun getMeta(): Map<String, String> = withContext(ioDispatcher) {
         store.getMeta()
     }
 
     suspend fun getBooks(order: CanonOrder = CanonOrder.PROTESTANT): List<BookEntity> =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val protestant = cachedBooksProtestant ?: store.getBooksProtestant().also {
                 cachedBooksProtestant = it
                 cachedBooksById = it.associateBy { b -> b.id }
@@ -247,7 +251,7 @@ class BibleRepository(private val store: BibleSqliteStore) {
         return cachedBooksById?.get(bookId)
     }
 
-    suspend fun getHeadingsForBook(bookId: Int): List<BlockEntity> = withContext(Dispatchers.IO) {
+    suspend fun getHeadingsForBook(bookId: Int): List<BlockEntity> = withContext(ioDispatcher) {
         store.getHeadingsForBook(bookId)
     }
 
@@ -256,7 +260,7 @@ class BibleRepository(private val store: BibleSqliteStore) {
             bookCache[bookId]?.let { return it }
         }
         // Single IO hop + single synchronized SQLite connection lock for all 7 tables
-        val loaded = withContext(Dispatchers.IO) {
+        val loaded = withContext(ioDispatcher) {
             val bundle = store.loadBookBundle(bookId)
             val segCounts = HashMap<Pair<Int, Int>, Int>()
             for (seg in bundle.segments) {
@@ -285,7 +289,7 @@ class BibleRepository(private val store: BibleSqliteStore) {
     }
 
     suspend fun resolveJumpTarget(bookId: Int, chapterNumber: Int, verseNumber: Int): ResolvedJumpTarget =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val book = getBookById(bookId) ?: getBooks().first()
             val clampedCh = chapterNumber.coerceIn(1, book.chapterCount)
             val clampedV = verseNumber.coerceAtLeast(1)
@@ -319,7 +323,7 @@ class BibleRepository(private val store: BibleSqliteStore) {
      * Batch-fetches inline cross-reference passage previews in a single IO hop + single SQLite lock.
      */
     suspend fun getCrossRefPreviews(crossRefs: List<CrossRefEntity>, maxVerses: Int = 20): List<CrossRefPreview> =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             if (crossRefs.isEmpty()) return@withContext emptyList()
             val booksMap = getBooks(CanonOrder.PROTESTANT).associateBy { it.id }
             val versesByRefId = store.getVersesForCrossRefsBatch(crossRefs, maxVerses + 1)
@@ -344,7 +348,7 @@ class BibleRepository(private val store: BibleSqliteStore) {
         bookIdFilter: Int? = null,
         caseSensitive: Boolean = false,
         limit: Int = 120,
-    ): List<SearchResultItem> = withContext(Dispatchers.IO) {
+    ): List<SearchResultItem> = withContext(ioDispatcher) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
 

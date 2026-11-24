@@ -1,7 +1,7 @@
 package com.bsbapp.data.repository
 
 import com.bsbapp.data.bible.VerseId
-import com.bsbapp.data.prefs.ReaderPreferencesRepository
+import com.bsbapp.data.prefs.ReaderPreferencesStore
 import com.bsbapp.data.prefs.ReaderSettingsSnapshot
 import com.bsbapp.data.user.BookProgressEntity
 import com.bsbapp.data.user.BookmarkEntity
@@ -9,6 +9,7 @@ import com.bsbapp.data.user.HighlightEntity
 import com.bsbapp.data.user.NoteEntity
 import com.bsbapp.data.user.ReadingHistoryEntity
 import com.bsbapp.data.user.UserDao
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -32,7 +33,10 @@ data class BsbBackupArchive(
     val settings: ReaderSettingsSnapshot? = null,
 )
 
-class UserDataRepository(private val dao: UserDao) {
+class UserDataRepository(
+    private val dao: UserDao,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
 
     private val json = Json {
         prettyPrint = true
@@ -52,19 +56,19 @@ class UserDataRepository(private val dao: UserDao) {
     fun observeNotesForBook(bookId: Int): Flow<List<NoteEntity>> =
         dao.observeNotesInRange(VerseId.bookStart(bookId), VerseId.bookEnd(bookId))
 
-    suspend fun saveHighlight(highlight: HighlightEntity): Long = withContext(Dispatchers.IO) {
+    suspend fun saveHighlight(highlight: HighlightEntity): Long = withContext(ioDispatcher) {
         dao.insertHighlight(highlight)
     }
 
-    suspend fun restoreHighlight(highlight: HighlightEntity) = withContext(Dispatchers.IO) {
+    suspend fun restoreHighlight(highlight: HighlightEntity) = withContext(ioDispatcher) {
         dao.insertHighlight(highlight.copy(id = 0))
     }
 
-    suspend fun deleteHighlight(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun deleteHighlight(id: Long) = withContext(ioDispatcher) {
         dao.deleteHighlight(id)
     }
 
-    suspend fun saveNote(note: NoteEntity): Long = withContext(Dispatchers.IO) {
+    suspend fun saveNote(note: NoteEntity): Long = withContext(ioDispatcher) {
         if (note.id == 0L) {
             dao.insertNote(note)
         } else {
@@ -73,20 +77,20 @@ class UserDataRepository(private val dao: UserDao) {
         }
     }
 
-    suspend fun restoreNote(note: NoteEntity) = withContext(Dispatchers.IO) {
+    suspend fun restoreNote(note: NoteEntity) = withContext(ioDispatcher) {
         dao.insertNote(note.copy(id = 0))
     }
 
-    suspend fun deleteNote(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun deleteNote(id: Long) = withContext(ioDispatcher) {
         dao.deleteNote(id)
     }
 
-    suspend fun restoreBookmark(bookmark: BookmarkEntity) = withContext(Dispatchers.IO) {
+    suspend fun restoreBookmark(bookmark: BookmarkEntity) = withContext(ioDispatcher) {
         dao.insertBookmark(bookmark.copy(id = 0))
     }
 
     suspend fun toggleBookmark(bookId: Int, chapter: Int, verse: Int, label: String): Boolean =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val vid = VerseId.of(bookId, chapter, verse)
             val existing = dao.findBookmark(vid)
             if (existing != null) {
@@ -104,11 +108,11 @@ class UserDataRepository(private val dao: UserDao) {
             }
         }
 
-    suspend fun deleteBookmark(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun deleteBookmark(id: Long) = withContext(ioDispatcher) {
         dao.deleteBookmark(id)
     }
 
-    suspend fun recordBookProgress(bookId: Int, chapter: Int, verse: Int) = withContext(Dispatchers.IO) {
+    suspend fun recordBookProgress(bookId: Int, chapter: Int, verse: Int) = withContext(ioDispatcher) {
         dao.upsertBookProgress(
             BookProgressEntity(
                 bookId = bookId,
@@ -118,7 +122,7 @@ class UserDataRepository(private val dao: UserDao) {
         )
     }
 
-    suspend fun recordHistory(bookId: Int, chapter: Int, verse: Int) = withContext(Dispatchers.IO) {
+    suspend fun recordHistory(bookId: Int, chapter: Int, verse: Int) = withContext(ioDispatcher) {
         val vid = VerseId.of(bookId, chapter, verse)
         dao.upsertBookProgress(BookProgressEntity(bookId = bookId, verseId = vid, updatedAt = System.currentTimeMillis()))
         val recent = dao.getAllHistory().firstOrNull()
@@ -138,8 +142,8 @@ class UserDataRepository(private val dao: UserDao) {
      * Lossless JSON archive export preserving user.db (highlights, notes, bookmarks,
      * reading history, per-book progress) AND complete ReaderSettings (typography, theme, canon, last-read).
      */
-    suspend fun exportLosslessJson(prefsRepo: ReaderPreferencesRepository? = null): String =
-        withContext(Dispatchers.IO) {
+    suspend fun exportLosslessJson(prefsRepo: ReaderPreferencesStore? = null): String =
+        withContext(ioDispatcher) {
             val archive = BsbBackupArchive(
                 exportedAtMillis = System.currentTimeMillis(),
                 highlights = dao.getAllHighlights(),
@@ -157,8 +161,8 @@ class UserDataRepository(private val dao: UserDao) {
      */
     suspend fun importLosslessJson(
         rawJson: String,
-        prefsRepo: ReaderPreferencesRepository? = null,
-    ): Result<String> = withContext(Dispatchers.IO) {
+        prefsRepo: ReaderPreferencesStore? = null,
+    ): Result<String> = withContext(ioDispatcher) {
         runCatching {
             val archive = json.decodeFromString<BsbBackupArchive>(rawJson)
             require(archive.formatVersion >= 1) { "Unsupported backup format version" }
@@ -186,7 +190,7 @@ class UserDataRepository(private val dao: UserDao) {
         }
     }
 
-    suspend fun exportMarkdown(bibleRepo: BibleRepository): String = withContext(Dispatchers.IO) {
+    suspend fun exportMarkdown(bibleRepo: BibleRepository): String = withContext(ioDispatcher) {
         val books = bibleRepo.getBooks().associateBy { it.id }
         val highlights = dao.getAllHighlights()
         val notes = dao.getAllNotes()

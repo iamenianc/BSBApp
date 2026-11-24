@@ -88,6 +88,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -105,6 +106,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextMeasurer
@@ -168,6 +170,16 @@ fun ReaderScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+
+    var isPinchingFontSize by remember { mutableStateOf(false) }
+    var pinchHudVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(isPinchingFontSize, pinchHudVisible) {
+        if (!isPinchingFontSize && pinchHudVisible) {
+            delay(850L)
+            pinchHudVisible = false
+        }
+    }
 
     // Stable, visibility-invariant system bar insets keyed by orientation so Portrait -> Landscape never retains stale insets
     val orientation = LocalConfiguration.current.orientation
@@ -348,6 +360,13 @@ fun ReaderScreen(
                 uiState.noteEditor != null
             )
 
+        val canPinchFontSize = uiState.settings.pinchToResizeFont &&
+            bookContent != null &&
+            uiState.activeSelection == null &&
+            uiState.noteEditor == null &&
+            uiState.referenceSheet == null &&
+            (!uiState.displaySheetVisible || isLandscapeSideSheet)
+
         @Composable
         fun ScriptureCanvasContent(
             canvasW: Dp,
@@ -355,83 +374,119 @@ fun ReaderScreen(
             topInset: Dp,
             bottomInset: Dp,
         ) {
-            if (bookContent != null) {
-                when (uiState.settings.readingMode) {
-                    ReadingMode.SCROLL -> {
-                        ScrollReaderCanvas(
-                            uiState = uiState,
-                            bookContent = bookContent,
-                            metrics = metrics,
-                            viewportWidthDp = canvasW,
-                            stableTopInsetDp = topInset,
-                            stableBottomInsetDp = bottomInset,
-                            isFlexTabletop = isFlexTabletop,
-                            volumeKeyEvents = mergedVolumeEvents,
-                            keyboardNavEvents = keyboardNavEvents,
-                            onOpenPicker = onOpenPicker,
-                            onTouchActivity = { lastInteractionMillis = System.currentTimeMillis() },
-                            viewModel = viewModel,
-                        )
-                    }
-                    ReadingMode.PAGINATED -> {
-                        PaginatedReaderCanvas(
-                            uiState = uiState,
-                            bookContent = bookContent,
-                            metrics = metrics,
-                            availableWidthDp = canvasW,
-                            availableHeightDp = canvasH,
-                            stableTopInsetDp = topInset,
-                            stableBottomInsetDp = bottomInset,
-                            hingeWidthDp = if (hingePosture.isVerticalFold) {
-                                with(density) { hingePosture.hingeWidthPx.toDp() }.coerceAtLeast(24.dp)
-                            } else {
-                                24.dp
-                            },
-                            volumeKeyEvents = mergedVolumeEvents,
-                            keyboardNavEvents = keyboardNavEvents,
-                            onOpenPicker = onOpenPicker,
-                            onTouchActivity = { lastInteractionMillis = System.currentTimeMillis() },
-                            viewModel = viewModel,
-                        )
-                    }
-                }
-            } else {
-                // Zero blank cream flash & zero spinners on cold start
-                val last = uiState.settings.lastRead
-                val fontFamily = BsbFonts.forChoice(uiState.settings.fontChoice, opticalSizeSp = 10f)
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = topInset),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = metrics.maxMeasureDp)
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .padding(horizontal = 24.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BasicText(
-                            text = last.bookName.uppercase(),
-                            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, letterSpacing = 0.14.em, color = palette.inkMuted),
-                        )
-                        BasicText(
-                            text = "${last.chapterNumber}:${last.verseNumber}",
-                            style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted),
-                        )
-                    }
-                    BookTitleHeaderRaw(
-                        bookName = last.bookName,
-                        subtitle = if (last.chapterNumber > 1) {
-                            if (last.bookName == "Psalms") "Psalm ${last.chapterNumber}" else "Chapter ${last.chapterNumber}"
-                        } else null,
-                        settings = uiState.settings,
-                        metrics = metrics,
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pinchToResizeFont(
+                        enabled = canPinchFontSize,
+                        currentFontSizeSp = uiState.settings.fontSizeSp,
+                        onPinchStart = {
+                            isPinchingFontSize = true
+                            pinchHudVisible = true
+                            lastInteractionMillis = System.currentTimeMillis()
+                            viewModel.onPinchFontSizeStart()
+                        },
+                        onPinchFontSizeChange = { nextSp ->
+                            lastInteractionMillis = System.currentTimeMillis()
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.onPinchFontSizePreview(nextSp)
+                        },
+                        onPinchEnd = { finalSp ->
+                            isPinchingFontSize = false
+                            viewModel.commitPinchFontSize(finalSp)
+                        },
                     )
+            ) {
+                if (bookContent != null) {
+                    when (uiState.settings.readingMode) {
+                        ReadingMode.SCROLL -> {
+                            ScrollReaderCanvas(
+                                uiState = uiState,
+                                bookContent = bookContent,
+                                metrics = metrics,
+                                viewportWidthDp = canvasW,
+                                stableTopInsetDp = topInset,
+                                stableBottomInsetDp = bottomInset,
+                                isFlexTabletop = isFlexTabletop,
+                                isPinchingFontSize = isPinchingFontSize,
+                                volumeKeyEvents = mergedVolumeEvents,
+                                keyboardNavEvents = keyboardNavEvents,
+                                onOpenPicker = onOpenPicker,
+                                onTouchActivity = { lastInteractionMillis = System.currentTimeMillis() },
+                                viewModel = viewModel,
+                            )
+                        }
+                        ReadingMode.PAGINATED -> {
+                            PaginatedReaderCanvas(
+                                uiState = uiState,
+                                bookContent = bookContent,
+                                metrics = metrics,
+                                availableWidthDp = canvasW,
+                                availableHeightDp = canvasH,
+                                stableTopInsetDp = topInset,
+                                stableBottomInsetDp = bottomInset,
+                                hingeWidthDp = if (hingePosture.isVerticalFold) {
+                                    with(density) { hingePosture.hingeWidthPx.toDp() }.coerceAtLeast(24.dp)
+                                } else {
+                                    24.dp
+                                },
+                                isPinchingFontSize = isPinchingFontSize,
+                                volumeKeyEvents = mergedVolumeEvents,
+                                keyboardNavEvents = keyboardNavEvents,
+                                onOpenPicker = onOpenPicker,
+                                onTouchActivity = { lastInteractionMillis = System.currentTimeMillis() },
+                                viewModel = viewModel,
+                            )
+                        }
+                    }
+                } else {
+                    // Zero blank cream flash & zero spinners on cold start
+                    val last = uiState.settings.lastRead
+                    val fontFamily = BsbFonts.forChoice(uiState.settings.fontChoice, opticalSizeSp = 10f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = topInset),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = metrics.maxMeasureDp)
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .padding(horizontal = 24.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BasicText(
+                                text = last.bookName.uppercase(),
+                                style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, letterSpacing = 0.14.em, color = palette.inkMuted),
+                            )
+                            BasicText(
+                                text = "${last.chapterNumber}:${last.verseNumber}",
+                                style = TextStyle(fontFamily = fontFamily, fontSize = 10.5.sp, color = palette.inkMuted),
+                            )
+                        }
+                        BookTitleHeaderRaw(
+                            bookName = last.bookName,
+                            subtitle = if (last.chapterNumber > 1) {
+                                if (last.bookName == "Psalms") "Psalm ${last.chapterNumber}" else "Chapter ${last.chapterNumber}"
+                            } else null,
+                            settings = uiState.settings,
+                            metrics = metrics,
+                        )
+                    }
                 }
+
+                PinchFontSizeHud(
+                    visible = pinchHudVisible,
+                    fontSizeSp = uiState.settings.fontSizeSp,
+                    effectiveSp = metrics.effectiveSp,
+                    fontChoice = uiState.settings.fontChoice,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topInset + 52.dp),
+                )
             }
         }
 
@@ -972,6 +1027,7 @@ private fun ScrollReaderCanvas(
     stableTopInsetDp: Dp,
     stableBottomInsetDp: Dp,
     isFlexTabletop: Boolean,
+    isPinchingFontSize: Boolean,
     volumeKeyEvents: kotlinx.coroutines.flow.Flow<Int>,
     keyboardNavEvents: kotlinx.coroutines.flow.Flow<ReaderKeyCommand>,
     onOpenPicker: () -> Unit,
@@ -1084,6 +1140,63 @@ private fun ScrollReaderCanvas(
         }
     }
 
+    // Live anchor snapshot locked at pinch start so every 0.5sp step reflows in place with zero drift.
+    var pinchAnchorStreamKey by remember { mutableStateOf<String?>(null) }
+    var pinchAnchorFraction by remember { mutableFloatStateOf(0f) }
+
+    fun captureLiveScrollAnchor(): Pair<String, Float>? {
+        if (streamItems.isEmpty()) return null
+        val firstIdx = listState.firstVisibleItemIndex
+        val firstOff = listState.firstVisibleItemScrollOffset
+        val itemH = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstIdx }?.size ?: 0
+        val mappedIdx = (firstIdx - SCROLL_TOP_SENTINEL_COUNT).coerceIn(0, streamItems.lastIndex)
+        val firstItem = streamItems[mappedIdx]
+        val frac = if (firstItem is ScrollStreamItem.BlockItem && itemH > 0) {
+            (firstOff.toFloat() / itemH.toFloat()).coerceIn(0f, 0.95f)
+        } else {
+            0f
+        }
+        return firstItem.key to frac
+    }
+
+    LaunchedEffect(isPinchingFontSize) {
+        if (isPinchingFontSize) {
+            if (pinchAnchorStreamKey == null) {
+                captureLiveScrollAnchor()?.let { (key, frac) ->
+                    pinchAnchorStreamKey = key
+                    pinchAnchorFraction = frac
+                }
+            }
+        } else if (pinchAnchorStreamKey != null) {
+            val settledKey = pinchAnchorStreamKey
+            val settledFrac = pinchAnchorFraction
+            withFrameNanos { }
+            pinchAnchorStreamKey = null
+            pinchAnchorFraction = 0f
+            val settledItem = streamItems.firstOrNull { it.key == settledKey }
+            if (settledItem is ScrollStreamItem.BlockItem) {
+                val blk = settledItem.block
+                val segs = settledItem.bookContent.segmentsByBlock[blk.id].orEmpty()
+                val v = if (segs.size > 1 && blk.text.isNotEmpty() && settledFrac > 0.01f) {
+                    val approxChar = (blk.text.length * settledFrac).roundToInt().coerceIn(0, blk.text.length)
+                    segs.firstOrNull { approxChar in it.startChar..it.endChar }?.verseNumber
+                        ?: blk.startVerse
+                        ?: 1
+                } else {
+                    blk.startVerse ?: 1
+                }
+                viewModel.onReadingPositionChanged(
+                    chapterNumber = blk.chapterNumber,
+                    verseNumber = v,
+                    blockId = blk.id,
+                    scrollFraction = settledFrac,
+                    dissolveChrome = false,
+                    bookId = settledItem.bookContent.book.id,
+                )
+            }
+        }
+    }
+
     // Programmatic scroll ONLY on explicit jumps (scrollRequestNonce) or typography/viewport reflows;
     // NEVER re-triggered when scrolling naturally across chapters or books!
     LaunchedEffect(
@@ -1098,34 +1211,57 @@ private fun ScrollReaderCanvas(
         isFlexTabletop,
     ) {
         if (streamItems.isEmpty()) return@LaunchedEffect
-        val targetBookId = uiState.currentBook?.id ?: bookContent.book.id
-        val derivedCharFraction = if (uiState.currentBlockScrollFraction <= 0.005f && uiState.currentCharOffset > 0 && uiState.currentBlockId > 0) {
-            val blk = streamItems.firstOrNull { it is ScrollStreamItem.BlockItem && it.block.id == uiState.currentBlockId }
-                ?.let { (it as ScrollStreamItem.BlockItem).block }
-            if (blk != null && blk.text.isNotEmpty()) {
-                (uiState.currentCharOffset.toFloat() / blk.text.length.toFloat()).coerceIn(0f, 0.95f)
-            } else 0f
-        } else 0f
-        val fraction = maxOf(uiState.currentBlockScrollFraction, derivedCharFraction).coerceIn(0f, 0.95f)
-        val isBookTop = uiState.currentChapter <= 1 && uiState.currentVerse <= 1 && fraction < 0.01f
 
-        val streamIdx = if (isBookTop) {
-            streamItems.indexOfFirst { it is ScrollStreamItem.BookHeader && it.bookContent.book.id == targetBookId }
-                .takeIf { it >= 0 } ?: 0
+        val activePinchKey = pinchAnchorStreamKey ?: if (isPinchingFontSize) {
+            captureLiveScrollAnchor()?.let { (key, frac) ->
+                pinchAnchorStreamKey = key
+                pinchAnchorFraction = frac
+                key
+            }
         } else {
-            val blockMatch = if (uiState.currentBlockId > 0) {
-                streamItems.indexOfFirst { it is ScrollStreamItem.BlockItem && it.block.id == uiState.currentBlockId }
-                    .takeIf { it >= 0 }
-            } else null
-            blockMatch
-                ?: streamItems.indexOfFirst {
-                    it is ScrollStreamItem.BlockItem &&
-                        it.bookContent.book.id == targetBookId &&
-                        it.block.chapterNumber == uiState.currentChapter
-                }.takeIf { it >= 0 }
-                ?: streamItems.indexOfFirst { it is ScrollStreamItem.BookHeader && it.bookContent.book.id == targetBookId }
-                    .takeIf { it >= 0 }
-                ?: 0
+            null
+        }
+
+        val targetBookId = uiState.currentBook?.id ?: bookContent.book.id
+        val streamIdx: Int
+        val fraction: Float
+        val isBookTop: Boolean
+
+        val matchedPinchIdx = activePinchKey?.let { key -> streamItems.indexOfFirst { it.key == key } }
+            ?.takeIf { it >= 0 }
+        if (matchedPinchIdx != null) {
+            streamIdx = matchedPinchIdx
+            fraction = pinchAnchorFraction.coerceIn(0f, 0.95f)
+            isBookTop = streamItems[matchedPinchIdx] is ScrollStreamItem.BookHeader && fraction < 0.01f
+        } else {
+            val derivedCharFraction = if (uiState.currentBlockScrollFraction <= 0.005f && uiState.currentCharOffset > 0 && uiState.currentBlockId > 0) {
+                val blk = streamItems.firstOrNull { it is ScrollStreamItem.BlockItem && it.block.id == uiState.currentBlockId }
+                    ?.let { (it as ScrollStreamItem.BlockItem).block }
+                if (blk != null && blk.text.isNotEmpty()) {
+                    (uiState.currentCharOffset.toFloat() / blk.text.length.toFloat()).coerceIn(0f, 0.95f)
+                } else 0f
+            } else 0f
+            fraction = maxOf(uiState.currentBlockScrollFraction, derivedCharFraction).coerceIn(0f, 0.95f)
+            isBookTop = uiState.currentChapter <= 1 && uiState.currentVerse <= 1 && fraction < 0.01f
+
+            streamIdx = if (isBookTop) {
+                streamItems.indexOfFirst { it is ScrollStreamItem.BookHeader && it.bookContent.book.id == targetBookId }
+                    .takeIf { it >= 0 } ?: 0
+            } else {
+                val blockMatch = if (uiState.currentBlockId > 0) {
+                    streamItems.indexOfFirst { it is ScrollStreamItem.BlockItem && it.block.id == uiState.currentBlockId }
+                        .takeIf { it >= 0 }
+                } else null
+                blockMatch
+                    ?: streamItems.indexOfFirst {
+                        it is ScrollStreamItem.BlockItem &&
+                            it.bookContent.book.id == targetBookId &&
+                            it.block.chapterNumber == uiState.currentChapter
+                    }.takeIf { it >= 0 }
+                    ?: streamItems.indexOfFirst { it is ScrollStreamItem.BookHeader && it.bookContent.book.id == targetBookId }
+                        .takeIf { it >= 0 }
+                    ?: 0
+            }
         }
         val targetItemIndex = (SCROLL_TOP_SENTINEL_COUNT + streamIdx)
             .coerceIn(SCROLL_TOP_SENTINEL_COUNT, SCROLL_TOP_SENTINEL_COUNT + streamItems.lastIndex)
@@ -1160,6 +1296,7 @@ private fun ScrollReaderCanvas(
     }
 
     val latestChromeOrPeekVisible by rememberUpdatedState(uiState.chromeVisible || uiState.versePeek != null)
+    val latestIsPinchingFontSize by rememberUpdatedState(isPinchingFontSize || pinchAnchorStreamKey != null)
 
     LaunchedEffect(listState, streamItems, hasInitializedScroll) {
         if (streamItems.isEmpty() || !hasInitializedScroll) return@LaunchedEffect
@@ -1243,12 +1380,15 @@ private fun ScrollReaderCanvas(
                     is ScrollStreamItem.BookEndOrnament -> item.bookContent.book.chapterCount
                     null -> -1
                 }
-                // Avoid hammering ViewModel StateFlow on every pixel while flinging (eliminates scroll jank);
+                // Avoid hammering ViewModel StateFlow on every pixel while flinging (eliminates scroll jank)
+                // and preserve locked reading anchor throughout pinch-to-resize reflows;
                 // commit immediately when settled, when book/chapter changes, or to dissolve open chrome/peek.
-                val shouldCommit = !scrolling ||
-                    itemBookId != lastReportedBookId ||
-                    itemChapter != lastReportedChapter ||
-                    latestChromeOrPeekVisible
+                val shouldCommit = !latestIsPinchingFontSize && (
+                    !scrolling ||
+                        itemBookId != lastReportedBookId ||
+                        itemChapter != lastReportedChapter ||
+                        latestChromeOrPeekVisible
+                    )
                 if (!shouldCommit) return@collect
                 lastReportedBookId = itemBookId
                 lastReportedChapter = itemChapter
@@ -1494,6 +1634,7 @@ private fun PaginatedReaderCanvas(
     stableTopInsetDp: Dp,
     stableBottomInsetDp: Dp,
     hingeWidthDp: Dp,
+    isPinchingFontSize: Boolean,
     volumeKeyEvents: kotlinx.coroutines.flow.Flow<Int>,
     keyboardNavEvents: kotlinx.coroutines.flow.Flow<ReaderKeyCommand>,
     onOpenPicker: () -> Unit,
@@ -1638,16 +1779,47 @@ private fun PaginatedReaderCanvas(
             anchorBlockId = anchorBlockId,
             anchorCharOffset = anchorCharOffset,
             measurer = pageMeasurer,
+            leftGutterScale = leftGutterScale,
         )
         paginated = immediate
         currentPageIdx = immediate.anchoredPageIndex
     }
     lastPaginationKey = paginationKey
+    var lastCompletedFullPaginationKey by remember { mutableStateOf<List<Any?>?>(null) }
 
     // Two-stage background full-book pagination:
     // Stage 1: Instant (<15ms) calibrated full-book layout so page turning is IMMEDIATELY responsive.
     // Stage 2: Exact Skia TextMeasurer refinement re-anchored to the reader's live position.
-    LaunchedEffect(paginationKey) {
+    // During an active pinch gesture, defer expensive full-book Skia passes until fingers lift
+    // while buildAnchoredPageImmediate keeps the current page anchored synchronously in < 2ms.
+    LaunchedEffect(paginationKey, isPinchingFontSize) {
+        if (!isPinchingFontSize && lastCompletedFullPaginationKey == paginationKey && paginated.isFullBookComplete) {
+            return@LaunchedEffect
+        }
+        if (isPinchingFontSize) {
+            if (isTwoPageSpread) {
+                delay(80)
+                val fastFull = BookPaginator.paginateFullBook(
+                    content = bookContent,
+                    settings = uiState.settings,
+                    metrics = metrics,
+                    calibrated = calibrated,
+                    bookNotes = uiState.bookNotes,
+                    expandedNoteIds = uiState.expandedNoteIds,
+                    columnWidthDp = columnWidthDp,
+                    pageHeightDp = pageHeightDp,
+                    narrowPortrait = narrowPortrait,
+                    anchorBlockId = latestAnchorBlockId,
+                    anchorCharOffset = latestAnchorCharOffset,
+                    measurer = FallbackPageMeasurer(calibrated),
+                    leftGutterScale = leftGutterScale,
+                )
+                paginated = fastFull
+                val fastIdx = BookPaginator.findAnchoredPageIndex(fastFull.pages, latestAnchorBlockId, latestAnchorCharOffset)
+                currentPageIdx = (fastIdx / 2) * 2
+            }
+            return@LaunchedEffect
+        }
         if (uiState.displaySheetVisible) {
             delay(120)
         }
@@ -1693,6 +1865,7 @@ private fun PaginatedReaderCanvas(
         }
         if (exactFull != null && exactFull.pages.isNotEmpty()) {
             paginated = exactFull
+            lastCompletedFullPaginationKey = paginationKey
             val exactIdx = BookPaginator.findAnchoredPageIndex(exactFull.pages, latestAnchorBlockId, latestAnchorCharOffset)
             currentPageIdx = if (isTwoPageSpread) (exactIdx / 2) * 2 else exactIdx
         }
@@ -1871,13 +2044,17 @@ private fun PaginatedReaderCanvas(
                     val minDragX = if (latestCanSlideNext) -viewportW else -(viewportW * 0.35f)
                     val maxDragX = if (latestCanSlidePrev) viewportW else (viewportW * 0.35f)
                     var isDraggingHorizontally = false
+                    var cancelledByMultiTouch = false
                     var totalDragX = 0f
                     var wasConsumedByChild = false
                     var upPos: Offset? = null
 
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
-                        if (event.changes.size > 1) break
+                        if (event.changes.size > 1) {
+                            cancelledByMultiTouch = true
+                            break
+                        }
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
                             if (!isDraggingHorizontally && !change.isConsumed) {
@@ -1889,7 +2066,10 @@ private fun PaginatedReaderCanvas(
                         }
                         if (change.isConsumed) {
                             wasConsumedByChild = true
-                            if (!isDraggingHorizontally) break
+                            if (isDraggingHorizontally) {
+                                cancelledByMultiTouch = true
+                            }
+                            break
                         }
                         val delta = change.position - change.previousPosition
                         val totalDelta = change.position - downPos
@@ -1920,21 +2100,28 @@ private fun PaginatedReaderCanvas(
                     }
 
                     if (isDraggingHorizontally) {
-                        val vx = velocityTracker.calculateVelocity().x
-                        val delta = when {
-                            totalDragX < -swipeThresholdPx || vx < -flingVelocityPx -> 1
-                            totalDragX > swipeThresholdPx || vx > flingVelocityPx -> -1
-                            else -> 0
-                        }
-                        if (delta != 0) {
-                            latestTurnPage(delta)
-                        } else {
+                        if (cancelledByMultiTouch) {
                             scope.launch {
                                 if (instantCut) dragOffsetX.snapTo(0f)
-                                else dragOffsetX.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
+                                else dragOffsetX.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+                            }
+                        } else {
+                            val vx = velocityTracker.calculateVelocity().x
+                            val delta = when {
+                                totalDragX < -swipeThresholdPx || vx < -flingVelocityPx -> 1
+                                totalDragX > swipeThresholdPx || vx > flingVelocityPx -> -1
+                                else -> 0
+                            }
+                            if (delta != 0) {
+                                latestTurnPage(delta)
+                            } else {
+                                scope.launch {
+                                    if (instantCut) dragOffsetX.snapTo(0f)
+                                    else dragOffsetX.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
+                                }
                             }
                         }
-                    } else if (!wasConsumedByChild && upPos != null && (upPos - downPos).getDistance() <= touchSlop) {
+                    } else if (!cancelledByMultiTouch && !wasConsumedByChild && upPos != null && (upPos - downPos).getDistance() <= touchSlop) {
                         onTouchActivity()
                         // Rule 15 priority: dismiss open chrome/peek/selection BEFORE any edge-tap turn
                         if (latestHasOpenOverlay) {

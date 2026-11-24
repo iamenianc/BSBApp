@@ -1886,6 +1886,13 @@ fun LiveDisplaySheet(
                             fontFamily = fontFamily,
                             onToggle = { viewModel.updateVolumeKeyPageTurn(it) },
                         )
+                        ArchivalSwitchRow(
+                            title = "Pinch to Resize Text",
+                            subtitle = "Use two-finger pinch gestures on the page to adjust type size",
+                            checked = settings.pinchToResizeFont,
+                            fontFamily = fontFamily,
+                            onToggle = { viewModel.updatePinchToResizeFont(it) },
+                        )
 
                         Box(Modifier.fillMaxWidth().height(0.75.dp).background(palette.hairline))
                         LiveSectionHeader("TEXT PRESENTATION", fontFamily)

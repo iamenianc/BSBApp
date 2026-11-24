@@ -6,7 +6,7 @@ import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
 import com.bsbapp.data.bible.ChapterEntity
 import com.bsbapp.data.prefs.CanonOrder
-import com.bsbapp.data.prefs.ReaderPreferencesRepository
+import com.bsbapp.data.prefs.ReaderPreferencesStore
 import com.bsbapp.data.repository.BibleRepository
 import com.bsbapp.data.repository.ParsedReference
 import com.bsbapp.data.repository.ReferenceParser
@@ -41,7 +41,7 @@ data class PickerUiState(
 class PickerViewModel(
     private val bibleRepo: BibleRepository,
     private val userRepo: UserDataRepository,
-    private val prefsRepo: ReaderPreferencesRepository,
+    private val prefsRepo: ReaderPreferencesStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PickerUiState())

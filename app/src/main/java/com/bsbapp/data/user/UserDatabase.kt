@@ -26,7 +26,7 @@ abstract class UserDatabase : RoomDatabase() {
     companion object {
         private const val DB_NAME = "user.db"
 
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
+        internal val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(connection: SQLiteConnection) {
                 connection.execSQL(
                     """
@@ -41,7 +41,7 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_2_3 = object : Migration(2, 3) {
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(connection: SQLiteConnection) {
                 connection.execSQL("DROP TABLE IF EXISTS `ribbons`")
             }

@@ -77,5 +77,62 @@ class ReferenceParserTest {
         assertNull(ReferenceParser.parse("in the beginning", sampleBooks))
         assertNull(ReferenceParser.parse("shepherd", sampleBooks))
         assertNull(ReferenceParser.parse("", sampleBooks))
+        // Single-char prefix must not hijack search
+        assertNull(ReferenceParser.parse("g 1:1", sampleBooks))
+    }
+
+    @Test
+    fun parsesBookOnlyCrossChapterRangesSeparatorsAndClampsOutOfBoundsChapters() {
+        // Book-only jumps to chapter 1 verse 1
+        val bookOnly = ReferenceParser.parse("Romans", sampleBooks)
+        assertNotNull(bookOnly)
+        assertEquals("ROM", bookOnly!!.book.code)
+        assertEquals(1, bookOnly.startChapter)
+        assertEquals(1, bookOnly.startVerse)
+
+        // Cross-chapter range with en-dash
+        val crossCh = ReferenceParser.parse("Gen 1:26–2:3", sampleBooks)
+        assertNotNull(crossCh)
+        assertEquals("Genesis 1:26–2:3", crossCh!!.formatDisplay())
+        assertEquals(1, crossCh.startChapter)
+        assertEquals(26, crossCh.startVerse)
+        assertEquals(2, crossCh.endChapter)
+        assertEquals(3, crossCh.endVerse)
+
+        // Chapter-only range (em-dash)
+        val chRange = ReferenceParser.parse("Gen 1—3", sampleBooks)
+        assertNotNull(chRange)
+        assertEquals(1, chRange!!.startChapter)
+        assertEquals(3, chRange.endChapter)
+        assertEquals(1, chRange.startVerse)
+
+        // Period abbreviations & dot verse separator
+        val dotted = ReferenceParser.parse("1 Cor. 13.4", sampleBooks)
+        assertNotNull(dotted)
+        assertEquals("1CO", dotted!!.book.code)
+        assertEquals(13, dotted.startChapter)
+        assertEquals(4, dotted.startVerse)
+
+        // Single-chapter book verse range ("jude 24-25") & explicit chapter:verse ("jude 1:24")
+        val judeRange = ReferenceParser.parse("jude 24-25", sampleBooks)
+        assertNotNull(judeRange)
+        assertEquals("Jude 1:24–25", judeRange!!.formatDisplay())
+
+        val judeExplicit = ReferenceParser.parse("jude 1:24", sampleBooks)
+        assertNotNull(judeExplicit)
+        assertEquals("Jude 1:24", judeExplicit!!.formatDisplay())
+
+        // Out-of-bounds chapter clamps to book.chapterCount (Genesis = 50), 0 clamps to 1
+        val highCh = ReferenceParser.parse("gen 99:1", sampleBooks)
+        assertEquals(50, highCh!!.startChapter)
+        val zeroCh = ReferenceParser.parse("gen 0:0", sampleBooks)
+        assertEquals(1, zeroCh!!.startChapter)
+        assertEquals(1, zeroCh.startVerse)
+
+        // Song of Songs alias
+        val song = ReferenceParser.parse("Song of Songs 2:1-4", sampleBooks)
+        assertNotNull(song)
+        assertEquals("SNG", song!!.book.code)
+        assertEquals("Song of Solomon 2:1–4", song.formatDisplay())
     }
 }

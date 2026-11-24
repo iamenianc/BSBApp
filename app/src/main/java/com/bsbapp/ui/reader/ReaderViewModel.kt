@@ -13,7 +13,7 @@ import com.bsbapp.data.prefs.FontChoice
 import com.bsbapp.data.prefs.LastReadPosition
 import com.bsbapp.data.prefs.PageTapMode
 import com.bsbapp.data.prefs.ReaderBounds
-import com.bsbapp.data.prefs.ReaderPreferencesRepository
+import com.bsbapp.data.prefs.ReaderPreferencesStore
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingMode
 import com.bsbapp.data.prefs.ReadingTheme
@@ -176,7 +176,7 @@ data class ReaderUiState(
 class ReaderViewModel(
     private val bibleRepo: BibleRepository,
     private val userRepo: UserDataRepository,
-    private val prefsRepo: ReaderPreferencesRepository,
+    private val prefsRepo: ReaderPreferencesStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReaderUiState())
@@ -190,6 +190,7 @@ class ReaderViewModel(
     private var messageDismissJob: Job? = null
     private var undoDismissJob: Job? = null
     private var persistPositionJob: Job? = null
+    private var activePinchFontSizeSp: Float? = null
 
     init {
         viewModelScope.launch {
@@ -215,6 +216,9 @@ class ReaderViewModel(
             prefsRepo.settingsFlow.collectLatest { updated ->
                 val canonChanged = updated.canonOrder != _uiState.value.settings.canonOrder
                 val updatedBooks = if (canonChanged) bibleRepo.getBooks(updated.canonOrder) else _uiState.value.allBooks
+                val effectiveSettings = activePinchFontSizeSp?.let { pinnedSp ->
+                    updated.copy(fontSizeSp = pinnedSp)
+                } ?: updated
                 _uiState.update { state ->
                     val resetLoaded = if (canonChanged && state.bookContent != null) {
                         listOf(state.bookContent)
@@ -222,7 +226,7 @@ class ReaderViewModel(
                         state.loadedScrollBooks
                     }
                     state.copy(
-                        settings = updated,
+                        settings = effectiveSettings,
                         allBooks = updatedBooks,
                         loadedScrollBooks = resetLoaded,
                     )
@@ -1784,11 +1788,43 @@ class ReaderViewModel(
         )
     }
 
-    // Zero-I/O live in-memory previews during slider drags (committed to DataStore onValueChangeFinished — Polish #8)
+    // Zero-I/O live in-memory previews during slider drags & pinch gestures (committed to DataStore on end)
     fun previewFontSize(sizeSp: Float) {
-        val stepped = ((sizeSp / ReaderBounds.FONT_SIZE_STEP_SP).roundToInt() * ReaderBounds.FONT_SIZE_STEP_SP)
-            .coerceIn(ReaderBounds.MIN_FONT_SIZE_SP, ReaderBounds.MAX_FONT_SIZE_SP)
+        val stepped = PinchFontResizeMath.quantizeFontSizeSp(sizeSp)
         _uiState.update { it.copy(settings = it.settings.copy(fontSizeSp = stepped)) }
+    }
+
+    fun onPinchFontSizeStart() {
+        val currentSp = _uiState.value.settings.fontSizeSp
+        activePinchFontSizeSp = currentSp
+        peekDismissJob?.cancel()
+        _uiState.update {
+            it.copy(
+                chromeVisible = false,
+                versePeek = null,
+            )
+        }
+    }
+
+    fun onPinchFontSizePreview(sizeSp: Float) {
+        val stepped = PinchFontResizeMath.quantizeFontSizeSp(sizeSp)
+        activePinchFontSizeSp = stepped
+        _uiState.update { it.copy(settings = it.settings.copy(fontSizeSp = stepped)) }
+    }
+
+    fun commitPinchFontSize(sizeSp: Float) {
+        val stepped = PinchFontResizeMath.quantizeFontSizeSp(sizeSp)
+        activePinchFontSizeSp = stepped
+        _uiState.update { it.copy(settings = it.settings.copy(fontSizeSp = stepped)) }
+        viewModelScope.launch {
+            try {
+                prefsRepo.updateFontSize(stepped)
+            } finally {
+                if (activePinchFontSizeSp == stepped) {
+                    activePinchFontSizeSp = null
+                }
+            }
+        }
     }
     fun previewLineHeight(multiplier: Float) {
         val stepped = ((multiplier / ReaderBounds.LINE_HEIGHT_STEP).roundToInt() * ReaderBounds.LINE_HEIGHT_STEP)
@@ -1820,6 +1856,7 @@ class ReaderViewModel(
     fun updateShowSectionHeadings(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateShowSectionHeadings(enabled) }
     fun updateEInkMode(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateEInkMode(enabled) }
     fun updateVolumeKeyPageTurn(enabled: Boolean) = viewModelScope.launch { prefsRepo.updateVolumeKeyPageTurn(enabled) }
+    fun updatePinchToResizeFont(enabled: Boolean) = viewModelScope.launch { prefsRepo.updatePinchToResizeFont(enabled) }
     fun updateLastHighlightStyle(styleKey: String) = viewModelScope.launch { prefsRepo.updateLastHighlightStyle(styleKey) }
     fun updateCanonOrder(order: CanonOrder) = viewModelScope.launch { prefsRepo.updateCanonOrder(order) }
     fun updateCopyFormat(format: CopyFormat) = viewModelScope.launch { prefsRepo.updateCopyFormat(format) }

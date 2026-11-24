@@ -78,6 +78,20 @@ class EditorialTypographyAndSearchTest {
         )
         assertEquals(1, apos.spanStyles.size)
         assertEquals("Paul’s", text.substring(apos.spanStyles[0].start, apos.spanStyles[0].end))
+
+        // Case-sensitive LORD vs Lord highlighting
+        val lordText = "The LORD said to my Lord, sit at my right hand."
+        val upperOnly = highlightMatches(lordText, "LORD", caseSensitive = true, accentColor = Color.Red, bgColor = Color.Yellow)
+        assertEquals(1, upperOnly.spanStyles.size)
+        assertEquals("LORD", lordText.substring(upperOnly.spanStyles[0].start, upperOnly.spanStyles[0].end))
+
+        // Prefix wildcard matches word stem without requiring end boundary
+        val prefix = highlightMatches("The shepherd was shepherding sheep.", "shepherd*", caseSensitive = false, accentColor = Color.Red, bgColor = Color.Yellow)
+        assertEquals(2, prefix.spanStyles.size)
+
+        // Single-char tokens and empty inputs produce zero spans cleanly
+        assertTrue(highlightMatches(lordText, "a", caseSensitive = false, accentColor = Color.Red, bgColor = Color.Yellow).spanStyles.isEmpty())
+        assertTrue(highlightMatches("", "LORD", caseSensitive = false, accentColor = Color.Red, bgColor = Color.Yellow).spanStyles.isEmpty())
     }
 
     @Test

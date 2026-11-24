@@ -22,8 +22,8 @@ Because parsing ~7 MB of XML and indexing 31,086 verses on a mobile device at fi
 
 | Layer | Choice | Why |
 | :--- | :--- | :--- |
-| **Language & Async** | **Kotlin 2.x**, **Coroutines & Flow**, **Kotlin Serialization** | Standard modern Android language with K2 compiler speed, structured concurrency, and type-safe serialization |
-| **Build Tooling** | **Gradle Kotlin DSL** (`.kts`), **Version Catalog** (`libs.versions.toml`), **KSP**, **AGP** | Type-safe build scripts, fast symbol processing without legacy `kapt`, and centralized dependency management |
+| **Language & Async** | **Kotlin 2.4**, **Coroutines & Flow**, **Kotlin Serialization** | Standard modern Android language with K2 compiler speed, structured concurrency, and type-safe serialization |
+| **Build Tooling** | **Gradle 9.6** (Kotlin DSL `.kts`), **AGP 9.5** (built-in Kotlin), **Version Catalog** (`libs.versions.toml`), **KSP2** | Type-safe build scripts, AGP 9 built-in Kotlin without the legacy `kotlin-android` plugin, fast symbol processing without legacy `kapt`, and centralized dependency management |
 | **Target SDKs** | **`compileSdk = 36`**, **`targetSdk = 35`**, **`minSdk = 26`**, **JDK 17** | Compiles cleanly with AndroidX Navigation 3 (`minCompileSdk = 36`) while targeting Android 15 (API 35) and supporting Android 8.0+ |
 | **UI Toolkit** | **Jetpack Compose** + **Material 3** + **Jetpack WindowManager** | Declarative UI with adaptive typography, edge-to-edge support, foldable hinge posture awareness, and custom paper palettes (Archival Cream, Muted Stone, Soft Charcoal, AMOLED Night, High-Contrast Paper & Night) |
 | **Rich Text** | **`AnnotatedString`** + **`LinkAnnotation`** + **`TextMeasurer`** | Renders opt-in inline verse numbers, Literata dynamic optical sizing (`opsz`), OpenType `c2sc` Divine Name small caps, `wj` red-letter text, `q1`/`q2` poetry indents, `b` stanza breaks, Frank Ruhl Libre Hebrew `qa` fallback, exact mid-paragraph pagination, and clickable footnotes/cross-references |
@@ -60,7 +60,6 @@ BSBApp/
 ├── bsb_usx.zip                         # BSB USX 3.1 source archive (66 books)
 ├── docs/
 │   ├── README.md                       # Documentation index
-│   ├── reading-design-rules.md         # Authoritative typography, USX, a11y & offline UX rules
 │   ├── tech-stack.md                   # This document
 │   └── usx-reference/                  # Official UBS USX 3.1 specification & RELAX NG schemas
 ├── tools/
