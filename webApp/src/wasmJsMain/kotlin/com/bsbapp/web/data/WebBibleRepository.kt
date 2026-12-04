@@ -1,3 +1,5 @@
+@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+
 package com.bsbapp.web.data
 
 import kotlinx.browser.window
@@ -19,7 +21,8 @@ class WebBibleRepository {
         if (!response.ok) {
             error("Failed to fetch $path (HTTP ${response.status})")
         }
-        return (response.text() as Promise<JsString>).await<JsString>().toString()
+        val textPromise: Promise<JsString> = response.text()
+        return textPromise.await<JsString>().toString()
     }
 
     suspend fun getBooks(order: CanonOrder = CanonOrder.PROTESTANT): List<BookEntity> {
@@ -61,17 +64,34 @@ class WebBibleRepository {
         return content
     }
 
-    fun parseFootnoteSpans(footnote: FootnoteEntity): List<FootnoteSpanItem> {
-        return runCatching {
-            json.decodeFromString<List<FootnoteSpanItem>>(footnote.bodySpansJson)
-        }.getOrElse {
-            listOf(FootnoteSpanItem(t = "ft", s = footnote.bodyPlain))
+    suspend fun getCrossRefPreviews(crossRefs: List<CrossRefEntity>): List<CrossRefPreview> {
+        if (crossRefs.isEmpty()) return emptyList()
+        val booksMap = getBooks().associateBy { it.id }
+        return crossRefs.mapNotNull { xref ->
+            val targetBookId = xref.targetBookId ?: return@mapNotNull null
+            val startCh = xref.targetStartChapter ?: return@mapNotNull null
+            val startV = xref.targetStartVerse ?: 1
+            val endV = (xref.targetEndVerse ?: startV).coerceAtMost(startV + 3)
+            val book = booksMap[targetBookId] ?: return@mapNotNull null
+            val preview = runCatching {
+                val targetContent = getBookContent(targetBookId)
+                (startV..endV)
+                    .map { v -> targetContent.verseText(startCh, v) }
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+            }.getOrDefault("")
+            CrossRefPreview(
+                crossRef = xref,
+                targetBookName = book.name,
+                previewText = preview,
+            )
         }
     }
 
     suspend fun search(
         rawQuery: String,
         scope: SearchScopeFilter = SearchScopeFilter.ALL,
+        genreFilter: String? = null,
         bookIdFilter: Int? = null,
         caseSensitive: Boolean = false,
         limit: Int = 150,
@@ -99,6 +119,7 @@ class WebBibleRepository {
             val book = booksMap[row.b] ?: continue
             if (scope == SearchScopeFilter.OT && book.testament != "OT") continue
             if (scope == SearchScopeFilter.NT && book.testament != "NT") continue
+            if (genreFilter != null && book.genre != genreFilter) continue
 
             val normText = normalizePunctuation(row.t)
             val matched = phrases.all { term ->

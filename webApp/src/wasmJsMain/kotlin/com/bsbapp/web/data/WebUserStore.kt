@@ -35,17 +35,34 @@ class WebUserStore {
         persist(cur.copy(settings = transform(cur.settings)))
     }
 
-    fun saveLastRead(bookId: Int, bookName: String, chapterNumber: Int, verseNumber: Int = 1) {
-        updateSettings {
-            it.copy(
-                lastRead = LastReadPosition(
-                    bookId = bookId,
-                    bookName = bookName,
-                    chapterNumber = chapterNumber,
-                    verseNumber = verseNumber,
-                )
+    fun recordVisit(bookId: Int, bookName: String, chapterNumber: Int, verseNumber: Int = 1) {
+        val cur = _archive.value
+        val existingChapters = cur.visitedChaptersByBook[bookId].orEmpty()
+        val updatedChapters = if (chapterNumber in existingChapters) existingChapters else existingChapters + chapterNumber
+        val nextHistory = (listOf(
+            ReadingHistoryItem(
+                bookId = bookId,
+                bookName = bookName,
+                chapterNumber = chapterNumber,
+                verseNumber = verseNumber,
+                visitedAt = currentTimeMillis(),
             )
-        }
+        ) + cur.history.filterNot { it.bookId == bookId && it.chapterNumber == chapterNumber }).take(40)
+
+        persist(
+            cur.copy(
+                settings = cur.settings.copy(
+                    lastRead = LastReadPosition(
+                        bookId = bookId,
+                        bookName = bookName,
+                        chapterNumber = chapterNumber,
+                        verseNumber = verseNumber,
+                    )
+                ),
+                history = nextHistory,
+                visitedChaptersByBook = cur.visitedChaptersByBook + (bookId to updatedChapters),
+            )
+        )
     }
 
     fun toggleHighlight(
@@ -54,31 +71,42 @@ class WebUserStore {
         chapterNumber: Int,
         verseNumber: Int,
         colorKey: String,
+        styleKey: String,
         snippet: String,
-    ) {
+    ): HighlightItem? {
         val vid = VerseId.of(bookId, chapterNumber, verseNumber)
         val cur = _archive.value
         val existing = cur.highlights.firstOrNull { it.verseId == vid }
-        val updated = if (existing != null && existing.colorKey == colorKey) {
-            cur.highlights.filterNot { it.verseId == vid }
+        return if (existing != null && existing.colorKey == colorKey && existing.styleKey == styleKey) {
+            persist(cur.copy(highlights = cur.highlights.filterNot { it.verseId == vid }))
+            existing
         } else {
-            cur.highlights.filterNot { it.verseId == vid } + HighlightItem(
+            val next = HighlightItem(
                 verseId = vid,
                 bookId = bookId,
                 bookName = bookName,
                 chapterNumber = chapterNumber,
                 verseNumber = verseNumber,
                 colorKey = colorKey,
-                snippet = snippet.take(180),
+                styleKey = styleKey,
+                snippet = snippet.take(220),
                 createdAt = currentTimeMillis(),
             )
+            persist(cur.copy(highlights = cur.highlights.filterNot { it.verseId == vid } + next))
+            null
         }
-        persist(cur.copy(highlights = updated))
     }
 
-    fun removeHighlight(verseId: Int) {
+    fun removeHighlight(verseId: Int): HighlightItem? {
         val cur = _archive.value
+        val removed = cur.highlights.firstOrNull { it.verseId == verseId } ?: return null
         persist(cur.copy(highlights = cur.highlights.filterNot { it.verseId == verseId }))
+        return removed
+    }
+
+    fun restoreHighlight(item: HighlightItem) {
+        val cur = _archive.value
+        persist(cur.copy(highlights = cur.highlights.filterNot { it.verseId == item.verseId } + item))
     }
 
     fun saveNote(
@@ -87,14 +115,16 @@ class WebUserStore {
         chapterNumber: Int,
         verseNumber: Int,
         body: String,
-    ) {
+    ): MarginNoteItem? {
         val vid = VerseId.of(bookId, chapterNumber, verseNumber)
         val cur = _archive.value
+        val existing = cur.notes.firstOrNull { it.verseId == vid }
         val trimmed = body.trim()
-        val updated = if (trimmed.isEmpty()) {
-            cur.notes.filterNot { it.verseId == vid }
+        return if (trimmed.isEmpty()) {
+            persist(cur.copy(notes = cur.notes.filterNot { it.verseId == vid }))
+            existing
         } else {
-            cur.notes.filterNot { it.verseId == vid } + MarginNoteItem(
+            val next = MarginNoteItem(
                 verseId = vid,
                 bookId = bookId,
                 bookName = bookName,
@@ -103,8 +133,21 @@ class WebUserStore {
                 body = trimmed,
                 updatedAt = currentTimeMillis(),
             )
+            persist(cur.copy(notes = cur.notes.filterNot { it.verseId == vid } + next))
+            null
         }
-        persist(cur.copy(notes = updated))
+    }
+
+    fun removeNote(verseId: Int): MarginNoteItem? {
+        val cur = _archive.value
+        val removed = cur.notes.firstOrNull { it.verseId == verseId } ?: return null
+        persist(cur.copy(notes = cur.notes.filterNot { it.verseId == verseId }))
+        return removed
+    }
+
+    fun restoreNote(item: MarginNoteItem) {
+        val cur = _archive.value
+        persist(cur.copy(notes = cur.notes.filterNot { it.verseId == item.verseId } + item))
     }
 
     fun toggleBookmark(
@@ -134,11 +177,40 @@ class WebUserStore {
 
     fun exportJson(): String = json.encodeToString(_archive.value)
 
+    fun restoreFromJson(rawJson: String): Result<Unit> = runCatching {
+        val parsed = json.decodeFromString<WebUserArchive>(rawJson)
+        persist(parsed)
+    }
+
+    fun exportMarkdown(): String {
+        val cur = _archive.value
+        return buildString {
+            appendLine("# BSBApp Study Archive")
+            appendLine()
+            if (cur.notes.isNotEmpty()) {
+                appendLine("## Margin Notes")
+                cur.notes.forEach { n ->
+                    appendLine("- **${n.bookName} ${n.chapterNumber}:${n.verseNumber}** — ${n.body}")
+                }
+                appendLine()
+            }
+            if (cur.highlights.isNotEmpty()) {
+                appendLine("## Highlights")
+                cur.highlights.forEach { h ->
+                    appendLine("- **${h.bookName} ${h.chapterNumber}:${h.verseNumber}** [${h.colorKey}] — ${h.snippet}")
+                }
+                appendLine()
+            }
+            if (cur.bookmarks.isNotEmpty()) {
+                appendLine("## Bookmarks")
+                cur.bookmarks.forEach { b ->
+                    appendLine("- ${b.label}")
+                }
+            }
+        }
+    }
+
     companion object {
         private const val STORAGE_KEY = "bsbapp_web_archive_v1"
     }
 }
-
-private fun currentTimeMillis(): Long = jsDateNow().toLong()
-
-private fun jsDateNow(): Double = js("Date.now()")

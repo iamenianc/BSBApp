@@ -1,5 +1,6 @@
 package com.bsbapp.web.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,24 +14,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.em
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,37 +43,53 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.bsbapp.web.data.BlockEntity
 import com.bsbapp.web.data.BookContent
 import com.bsbapp.web.data.BookEntity
-import com.bsbapp.web.data.CanonOrder
+import com.bsbapp.web.data.ChapterNumeralStyle
+import com.bsbapp.web.data.CopyFormat
+import com.bsbapp.web.data.CrossRefPreview
+import com.bsbapp.web.data.HighlightItem
+import com.bsbapp.web.data.JumpReturnPoint
+import com.bsbapp.web.data.MarginNoteItem
 import com.bsbapp.web.data.ReaderSettings
-import com.bsbapp.web.data.ReadingTheme
-import com.bsbapp.web.data.SearchResultItem
-import com.bsbapp.web.data.SearchScopeFilter
-import com.bsbapp.web.data.VerseId
+import com.bsbapp.web.data.ReadingMode
 import com.bsbapp.web.data.WebBibleRepository
 import com.bsbapp.web.data.WebUserArchive
 import com.bsbapp.web.data.WebUserStore
+import com.bsbapp.web.data.copyTextToClipboard
 import com.bsbapp.web.theme.BsbPalette
 import com.bsbapp.web.theme.BsbWebTheme
 import com.bsbapp.web.theme.EditorialIcons
 import com.bsbapp.web.theme.LocalBsbPalette
+import com.bsbapp.web.theme.rememberBsbFontFamily
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class WebTab(val label: String) {
-    READER("Read"),
-    PICKER("Books"),
-    SEARCH("Search"),
-    LIBRARY("Archive"),
-    SETTINGS("Settings"),
+private enum class WebScreen {
+    READER,
+    PICKER,
+    SEARCH,
+    LIBRARY,
+    SETTINGS,
 }
 
-private val SquareShape = RoundedCornerShape(2.dp)
+private sealed interface UndoAction {
+    val label: String
+    data class Highlight(val item: HighlightItem) : UndoAction {
+        override val label = "Removed highlight"
+    }
+    data class Note(val item: MarginNoteItem) : UndoAction {
+        override val label = "Removed margin note"
+    }
+}
 
 @Composable
 fun BsbWebApp(
@@ -89,7 +100,8 @@ fun BsbWebApp(
     val settings = archive.settings
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf(WebTab.READER) }
+    var activeScreen by remember { mutableStateOf(WebScreen.READER) }
+    var displaySheetVisible by remember { mutableStateOf(false) }
     var books by remember { mutableStateOf<List<BookEntity>>(emptyList()) }
     var currentBookId by remember { mutableStateOf(settings.lastRead.bookId) }
     var currentChapter by remember { mutableStateOf(settings.lastRead.chapterNumber) }
@@ -97,6 +109,18 @@ fun BsbWebApp(
     var bookContent by remember { mutableStateOf<BookContent?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var backStack by remember { mutableStateOf<List<JumpReturnPoint>>(emptyList()) }
+    var historyMenuExpanded by remember { mutableStateOf(false) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
+    var pendingUndo by remember { mutableStateOf<UndoAction?>(null) }
+
+    LaunchedEffect(toastMessage, pendingUndo) {
+        if (toastMessage != null || pendingUndo != null) {
+            delay(4000)
+            toastMessage = null
+            pendingUndo = null
+        }
+    }
 
     LaunchedEffect(settings.canonOrder) {
         runCatching { repo.getBooks(settings.canonOrder) }
@@ -112,7 +136,7 @@ fun BsbWebApp(
                 bookContent = loaded
                 val clamped = currentChapter.coerceIn(1, loaded.book.chapterCount)
                 if (clamped != currentChapter) currentChapter = clamped
-                userStore.saveLastRead(loaded.book.id, loaded.book.name, clamped, focusedVerse ?: 1)
+                userStore.recordVisit(loaded.book.id, loaded.book.name, clamped, focusedVerse ?: 1)
                 isLoading = false
             }
             .onFailure {
@@ -121,13 +145,22 @@ fun BsbWebApp(
             }
     }
 
-    fun navigateTo(bookId: Int, chapter: Int, verse: Int? = null) {
+    fun navigateTo(bookId: Int, chapter: Int, verse: Int? = null, pushReturn: Boolean = true) {
+        if (pushReturn) {
+            bookContent?.let { cur ->
+                if (cur.book.id != bookId || currentChapter != chapter) {
+                    val point = JumpReturnPoint(cur.book.id, cur.book.shortName, currentChapter, focusedVerse ?: 1)
+                    backStack = (backStack + point).takeLast(12)
+                }
+            }
+        }
         currentBookId = bookId
         currentChapter = chapter.coerceAtLeast(1)
         focusedVerse = verse
-        activeTab = WebTab.READER
+        activeScreen = WebScreen.READER
+        displaySheetVisible = false
         books.firstOrNull { it.id == bookId }?.let { b ->
-            userStore.saveLastRead(b.id, b.name, currentChapter, verse ?: 1)
+            userStore.recordVisit(b.id, b.name, currentChapter, verse ?: 1)
         }
     }
 
@@ -137,57 +170,112 @@ fun BsbWebApp(
         if (nextCh in 1..content.book.chapterCount) {
             currentChapter = nextCh
             focusedVerse = null
-            userStore.saveLastRead(content.book.id, content.book.name, nextCh, 1)
+            userStore.recordVisit(content.book.id, content.book.name, nextCh, 1)
         } else if (delta > 0 && books.isNotEmpty()) {
             val idx = books.indexOfFirst { it.id == content.book.id }
             if (idx >= 0 && idx + 1 < books.size) {
-                val nextBook = books[idx + 1]
-                navigateTo(nextBook.id, 1, null)
+                navigateTo(books[idx + 1].id, 1, null, pushReturn = false)
             }
         } else if (delta < 0 && books.isNotEmpty()) {
             val idx = books.indexOfFirst { it.id == content.book.id }
             if (idx > 0) {
-                val prevBook = books[idx - 1]
-                navigateTo(prevBook.id, prevBook.chapterCount, null)
+                val prev = books[idx - 1]
+                navigateTo(prev.id, prev.chapterCount, null, pushReturn = false)
             }
         }
     }
 
-    BsbWebTheme(theme = settings.theme) {
+    BsbWebTheme(settings = settings) {
         val palette = LocalBsbPalette.current
+        val fontFamily = rememberBsbFontFamily(settings.fontChoice)
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.paper),
         ) {
-            if (activeTab == WebTab.READER) {
-                // Quiet editorial running margin header (matches Android UnifiedReaderHeader)
+            if (activeScreen == WebScreen.READER) {
+                // Quiet editorial running margin header (Android UnifiedReaderHeader parity)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = if (currentChapter == 1) "" else (bookContent?.book?.name ?: "").uppercase(),
                         color = palette.inkMuted,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = fontFamily,
                         fontSize = 10.5.sp,
                         letterSpacing = 0.14.em,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = bookContent?.let { "${it.book.shortName} $currentChapter" } ?: "",
-                        color = palette.inkMuted,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 10.5.sp,
-                        letterSpacing = 0.08.em,
-                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    val next = if (settings.readingMode == ReadingMode.PAGINATED) ReadingMode.SCROLL else ReadingMode.PAGINATED
+                                    userStore.updateSettings { it.copy(readingMode = next) }
+                                    toastMessage = "Switched to ${next.label}"
+                                }
+                                .padding(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (settings.readingMode == ReadingMode.PAGINATED) EditorialIcons.BookOpen else EditorialIcons.ListView,
+                                contentDescription = "Toggle reading mode",
+                                tint = if (settings.readingMode == ReadingMode.PAGINATED) palette.accent else palette.inkSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        if (backStack.isNotEmpty()) {
+                            Box {
+                                Row(
+                                    modifier = Modifier
+                                        .clickable { historyMenuExpanded = true }
+                                        .padding(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(EditorialIcons.ReturnArrow, contentDescription = "Return history", tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    Icon(EditorialIcons.ChevronDown, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = historyMenuExpanded,
+                                    onDismissRequest = { historyMenuExpanded = false },
+                                    containerColor = palette.surface,
+                                    border = BorderStroke(1.dp, palette.hairline),
+                                ) {
+                                    backStack.asReversed().forEachIndexed { revIdx, entry ->
+                                        val origIdx = backStack.lastIndex - revIdx
+                                        DropdownMenuItem(
+                                            text = { Text(entry.label, color = palette.ink, fontFamily = fontFamily, fontSize = 13.sp) },
+                                            onClick = {
+                                                historyMenuExpanded = false
+                                                backStack = backStack.take(origIdx)
+                                                navigateTo(entry.bookId, entry.chapterNumber, entry.verseNumber, pushReturn = false)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = bookContent?.let { "${it.book.shortName} $currentChapter" } ?: "",
+                                color = palette.inkMuted,
+                                fontFamily = fontFamily,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 0.08.em,
+                            )
+                        }
+                    }
                 }
             } else {
-                // Clean editorial screen header with back-to-reader action
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -198,26 +286,21 @@ fun BsbWebApp(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clickable { activeTab = WebTab.READER }
+                            .clickable { activeScreen = WebScreen.READER }
                             .padding(6.dp),
                     ) {
-                        Icon(
-                            imageVector = EditorialIcons.ArrowBack,
-                            contentDescription = "Back to reader",
-                            tint = palette.ink,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        Icon(EditorialIcons.ArrowBack, contentDescription = "Back to reader", tint = palette.ink, modifier = Modifier.size(20.dp))
                     }
                     Text(
-                        text = when (activeTab) {
-                            WebTab.PICKER -> "Books & Chapters"
-                            WebTab.SEARCH -> "Search Scripture"
-                            WebTab.LIBRARY -> "Study Archive"
-                            WebTab.SETTINGS -> "Display & Settings"
-                            WebTab.READER -> ""
+                        text = when (activeScreen) {
+                            WebScreen.PICKER -> "Books & Chapters"
+                            WebScreen.SEARCH -> "Search Scripture"
+                            WebScreen.LIBRARY -> "Study Archive"
+                            WebScreen.SETTINGS -> "Settings & Backup"
+                            WebScreen.READER -> ""
                         },
                         color = palette.ink,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = fontFamily,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -231,78 +314,175 @@ fun BsbWebApp(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                when (activeTab) {
-                    WebTab.READER -> ReaderView(
+                when (activeScreen) {
+                    WebScreen.READER -> ReaderView(
                         palette = palette,
+                        fontFamily = fontFamily,
                         content = bookContent,
                         chapter = currentChapter,
                         focusedVerse = focusedVerse,
                         settings = settings,
                         archive = archive,
+                        repo = repo,
                         isLoading = isLoading,
                         errorMessage = errorMessage,
                         onPrevChapter = { stepChapter(-1) },
                         onNextChapter = { stepChapter(1) },
                         onSelectVerse = { v -> focusedVerse = if (focusedVerse == v) null else v },
-                        onToggleHighlight = { v, colorKey, snippet ->
+                        onToggleHighlight = { v, colorKey, styleKey, snippet ->
                             val b = bookContent?.book ?: return@ReaderView
-                            userStore.toggleHighlight(b.id, b.name, currentChapter, v, colorKey, snippet)
+                            val removed = userStore.toggleHighlight(b.id, b.name, currentChapter, v, colorKey, styleKey, snippet)
+                            if (removed != null) pendingUndo = UndoAction.Highlight(removed)
+                        },
+                        onUpdateHighlightStyle = { styleKey ->
+                            userStore.updateSettings { it.copy(lastHighlightStyle = styleKey) }
                         },
                         onSaveNote = { v, body ->
                             val b = bookContent?.book ?: return@ReaderView
-                            userStore.saveNote(b.id, b.name, currentChapter, v, body)
+                            val removed = userStore.saveNote(b.id, b.name, currentChapter, v, body)
+                            if (removed != null) pendingUndo = UndoAction.Note(removed)
                         },
                         onToggleBookmark = { v ->
                             val b = bookContent?.book ?: return@ReaderView
                             userStore.toggleBookmark(b.id, b.name, currentChapter, v)
                         },
-                        onJumpTo = { bId, ch, v -> navigateTo(bId, ch, v) },
+                        onCopyVerse = { v, text ->
+                            val b = bookContent?.book ?: return@ReaderView
+                            val formatted = when (settings.copyFormat) {
+                                CopyFormat.WITH_CITATION -> "\"$text\" — ${b.name} $currentChapter:$v (BSB)"
+                                CopyFormat.PLAIN_PROSE -> text
+                                CopyFormat.WITH_VERSE_NUMBERS -> "$v $text"
+                            }
+                            copyTextToClipboard(formatted)
+                            toastMessage = "Copied ${b.shortName} $currentChapter:$v"
+                        },
+                        onJumpTo = { bId, ch, v -> navigateTo(bId, ch, v, pushReturn = true) },
                     )
 
-                    WebTab.PICKER -> PickerView(
+                    WebScreen.PICKER -> PickerView(
                         palette = palette,
+                        fontFamily = fontFamily,
                         books = books,
                         currentBookId = currentBookId,
                         currentChapter = currentChapter,
+                        settings = settings,
+                        visitedChaptersByBook = archive.visitedChaptersByBook,
+                        repo = repo,
+                        onUpdateSettings = { userStore.updateSettings(it) },
                         onQuickJump = { query ->
                             scope.launch {
                                 repo.parseReference(query)?.let { (bId, ch, v) ->
-                                    navigateTo(bId, ch, v)
-                                }
+                                    navigateTo(bId, ch, v, pushReturn = true)
+                                } ?: run { toastMessage = "Could not parse reference" }
                             }
                         },
-                        onSelectChapter = { bId, ch -> navigateTo(bId, ch, null) },
+                        onSelectPassage = { bId, ch, v -> navigateTo(bId, ch, v, pushReturn = true) },
                     )
 
-                    WebTab.SEARCH -> SearchView(
+                    WebScreen.SEARCH -> SearchView(
                         palette = palette,
+                        fontFamily = fontFamily,
                         repo = repo,
-                        onOpenResult = { hit -> navigateTo(hit.bookId, hit.chapterNumber, hit.verseNumber) },
+                        onOpenResult = { hit -> navigateTo(hit.bookId, hit.chapterNumber, hit.verseNumber, pushReturn = true) },
                     )
 
-                    WebTab.LIBRARY -> LibraryView(
+                    WebScreen.LIBRARY -> LibraryView(
                         palette = palette,
+                        fontFamily = fontFamily,
                         archive = archive,
-                        onJumpTo = { bId, ch, v -> navigateTo(bId, ch, v) },
-                        onRemoveHighlight = { userStore.removeHighlight(it) },
+                        onJumpTo = { bId, ch, v -> navigateTo(bId, ch, v, pushReturn = true) },
+                        onRemoveHighlight = { vid ->
+                            userStore.removeHighlight(vid)?.let { pendingUndo = UndoAction.Highlight(it) }
+                        },
+                        onRemoveNote = { vid ->
+                            userStore.removeNote(vid)?.let { pendingUndo = UndoAction.Note(it) }
+                        },
                     )
 
-                    WebTab.SETTINGS -> SettingsView(
+                    WebScreen.SETTINGS -> SettingsView(
                         palette = palette,
+                        fontFamily = fontFamily,
                         settings = settings,
+                        userStore = userStore,
                         onUpdate = { userStore.updateSettings(it) },
+                        onToast = { toastMessage = it },
                     )
+                }
+
+                // Live Quick Display (Aa) overlay sheet
+                if (activeScreen == WebScreen.READER && displaySheetVisible) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        LiveDisplaySheet(
+                            palette = palette,
+                            fontFamily = fontFamily,
+                            settings = settings,
+                            onUpdate = { userStore.updateSettings(it) },
+                            onOpenFullSettings = {
+                                displaySheetVisible = false
+                                activeScreen = WebScreen.SETTINGS
+                            },
+                            onDismiss = { displaySheetVisible = false },
+                        )
+                    }
+                }
+
+                // Transient toast / Undo bar
+                val undo = pendingUndo
+                val msg = undo?.label ?: toastMessage
+                if (msg != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(16.dp)
+                            .background(palette.ink, SquareShape)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(msg, color = palette.paper, fontFamily = fontFamily, fontSize = 13.sp)
+                        if (undo != null) {
+                            Text(
+                                text = "UNDO",
+                                color = palette.accent,
+                                fontFamily = fontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable {
+                                    when (undo) {
+                                        is UndoAction.Highlight -> userStore.restoreHighlight(undo.item)
+                                        is UndoAction.Note -> userStore.restoreNote(undo.item)
+                                    }
+                                    pendingUndo = null
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
-            // Bottom editorial dock (matches Android ReaderBottomDock)
-            if (activeTab == WebTab.READER) {
+            // Bottom editorial dock with integrated Chapter Scrubber (Android ReaderBottomDock parity)
+            if (activeScreen == WebScreen.READER) {
                 HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                if (books.isNotEmpty()) {
+                    ChapterScrubberBar(
+                        palette = palette,
+                        fontFamily = fontFamily,
+                        allBooks = books,
+                        currentBookId = currentBookId,
+                        currentChapter = currentChapter,
+                        onScrubToPassage = { bId, ch -> navigateTo(bId, ch, null, pushReturn = false) },
+                    )
+                    HorizontalDivider(thickness = 0.75.dp, color = palette.hairline)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(palette.surface)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
@@ -310,28 +490,32 @@ fun BsbWebApp(
                         palette = palette,
                         icon = EditorialIcons.BookOpen,
                         label = bookContent?.let { "${it.book.name} $currentChapter" } ?: "Books",
-                        onClick = { activeTab = WebTab.PICKER },
+                        fontFamily = fontFamily,
+                        onClick = { displaySheetVisible = false; activeScreen = WebScreen.PICKER },
                         modifier = Modifier.weight(1.35f),
                     )
                     WebDockButton(
                         palette = palette,
                         icon = EditorialIcons.Bookmark,
                         label = "Archive",
-                        onClick = { activeTab = WebTab.LIBRARY },
+                        fontFamily = fontFamily,
+                        onClick = { displaySheetVisible = false; activeScreen = WebScreen.LIBRARY },
                         modifier = Modifier.weight(1f),
                     )
                     WebDockButton(
                         palette = palette,
                         icon = EditorialIcons.Search,
                         label = "Search",
-                        onClick = { activeTab = WebTab.SEARCH },
+                        fontFamily = fontFamily,
+                        onClick = { displaySheetVisible = false; activeScreen = WebScreen.SEARCH },
                         modifier = Modifier.weight(1f),
                     )
                     WebDockButton(
                         palette = palette,
                         icon = EditorialIcons.TypographyAa,
                         label = "Display",
-                        onClick = { activeTab = WebTab.SETTINGS },
+                        fontFamily = fontFamily,
+                        onClick = { displaySheetVisible = !displaySheetVisible },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -341,55 +525,25 @@ fun BsbWebApp(
 }
 
 @Composable
-private fun WebDockButton(
-    palette: BsbPalette,
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = palette.ink,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            color = palette.inkSecondary,
-            fontFamily = FontFamily.Serif,
-            fontSize = 11.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 private fun ReaderView(
     palette: BsbPalette,
+    fontFamily: FontFamily,
     content: BookContent?,
     chapter: Int,
     focusedVerse: Int?,
     settings: ReaderSettings,
     archive: WebUserArchive,
+    repo: WebBibleRepository,
     isLoading: Boolean,
     errorMessage: String?,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onSelectVerse: (Int) -> Unit,
-    onToggleHighlight: (Int, String, String) -> Unit,
+    onToggleHighlight: (Int, String, String, String) -> Unit,
+    onUpdateHighlightStyle: (String) -> Unit,
     onSaveNote: (Int, String) -> Unit,
     onToggleBookmark: (Int) -> Unit,
+    onCopyVerse: (Int, String) -> Unit,
     onJumpTo: (Int, Int, Int?) -> Unit,
 ) {
     if (isLoading && content == null) {
@@ -400,7 +554,7 @@ private fun ReaderView(
     }
     if (errorMessage != null && content == null) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(text = errorMessage, color = palette.accent, fontSize = 15.sp)
+            Text(text = errorMessage, color = palette.accent, fontFamily = fontFamily, fontSize = 15.sp)
         }
         return
     }
@@ -412,15 +566,36 @@ private fun ReaderView(
             else true
         }
     }
+
+    // Paginated chunking (when ReadingMode.PAGINATED is active)
+    val pageChunks = remember(blocks, settings.fontSizeSp) {
+        val blocksPerPage = when {
+            settings.fontSizeSp >= 26f -> 5
+            settings.fontSizeSp >= 21f -> 7
+            else -> 10
+        }
+        blocks.chunked(blocksPerPage).ifEmpty { listOf(emptyList()) }
+    }
+    var pageIndex by remember(bookContent.book.id, chapter) { mutableStateOf(0) }
+    val safePageIndex = pageIndex.coerceIn(0, pageChunks.lastIndex)
+    val displayedBlocks = if (settings.readingMode == ReadingMode.PAGINATED) pageChunks[safePageIndex] else blocks
+
     val listState = rememberLazyListState()
     LaunchedEffect(bookContent.book.id, chapter, focusedVerse) {
         if (focusedVerse != null) {
             val idx = blocks.indexOfFirst { b ->
                 bookContent.segmentsByBlock[b.id]?.any { it.verseNumber == focusedVerse } == true
             }
-            if (idx >= 0) listState.scrollToItem(idx)
-            else listState.scrollToItem(0)
+            if (idx >= 0) {
+                if (settings.readingMode == ReadingMode.PAGINATED) {
+                    val blocksPerPage = pageChunks.firstOrNull()?.size?.coerceAtLeast(1) ?: 10
+                    pageIndex = (idx / blocksPerPage).coerceIn(0, pageChunks.lastIndex)
+                } else {
+                    listState.scrollToItem(idx)
+                }
+            }
         } else {
+            pageIndex = 0
             listState.scrollToItem(0)
         }
     }
@@ -442,50 +617,60 @@ private fun ReaderView(
             .toSet()
     }
 
+    val horizontalMarginDp = (16f + 22f * settings.marginScale).dp
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 760.dp),
+            .widthIn(max = 780.dp),
     ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = horizontalMarginDp),
         ) {
-            item(key = "chapter_header") {
-                Column(modifier = Modifier.padding(top = 28.dp, bottom = 18.dp)) {
+            if (settings.readingMode == ReadingMode.SCROLL || safePageIndex == 0) {
+                item(key = "chapter_header") {
                     if (chapter == 1) {
-                        Text(
-                            text = bookContent.book.mt1.ifBlank { bookContent.book.name }.uppercase(),
-                            color = palette.inkSecondary,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 13.sp,
-                            letterSpacing = 2.sp,
-                        )
-                        Spacer(Modifier.height(6.dp))
+                        BookTitleHeader(bookContent.book, palette, fontFamily, settings.fontSizeSp)
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 14.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Text(
+                                text = chapter.toString(),
+                                color = palette.accent,
+                                fontFamily = fontFamily,
+                                fontSize = if (settings.chapterNumeralStyle == ChapterNumeralStyle.DROP) 38.sp else 26.sp,
+                                fontWeight = FontWeight.Normal,
+                            )
+                            Spacer(Modifier.padding(horizontal = 6.dp))
+                            Text(
+                                text = bookContent.book.name,
+                                color = palette.inkSecondary,
+                                fontFamily = fontFamily,
+                                fontSize = 14.sp,
+                            )
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Text(
-                        text = "${bookContent.book.name} $chapter",
-                        color = palette.ink,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Normal,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(thickness = 1.dp, color = palette.hairline)
                 }
             }
 
-            items(blocks, key = { it.id }) { block ->
+            items(displayedBlocks, key = { it.id }) { block ->
                 ScriptureBlockView(
                     palette = palette,
+                    fontFamily = fontFamily,
                     block = block,
                     bookContent = bookContent,
                     settings = settings,
                     focusedVerse = focusedVerse,
-                    highlightsByVerse = highlightsByVerse.mapValues { it.value.colorKey },
+                    highlightsByVerse = highlightsByVerse,
+                    notesByVerse = notesByVerse,
                     onSelectVerse = onSelectVerse,
                 )
             }
@@ -494,16 +679,31 @@ private fun ReaderView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 32.dp),
+                        .padding(vertical = 28.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    EditorialButton(palette, "← Previous Chapter", onPrevChapter)
-                    EditorialButton(palette, "Next Chapter →", onNextChapter)
+                    if (settings.readingMode == ReadingMode.PAGINATED) {
+                        EditorialButton(palette, "← Prev Page", fontFamily) {
+                            if (safePageIndex > 0) pageIndex = safePageIndex - 1 else onPrevChapter()
+                        }
+                        Text(
+                            text = "Page ${safePageIndex + 1} / ${pageChunks.size}",
+                            color = palette.inkMuted,
+                            fontFamily = fontFamily,
+                            fontSize = 12.sp,
+                        )
+                        EditorialButton(palette, "Next Page →", fontFamily) {
+                            if (safePageIndex < pageChunks.lastIndex) pageIndex = safePageIndex + 1 else onNextChapter()
+                        }
+                    } else {
+                        EditorialButton(palette, "← Previous Chapter", fontFamily, onClick = onPrevChapter)
+                        EditorialButton(palette, "Next Chapter →", fontFamily, onClick = onNextChapter)
+                    }
                 }
             }
         }
 
-        // Bottom verse action panel when a verse is selected
         if (focusedVerse != null) {
             val v = focusedVerse
             val snippet = remember(bookContent, chapter, v) { bookContent.verseText(chapter, v) }
@@ -511,17 +711,28 @@ private fun ReaderView(
             val isBookmarked = v in bookmarkedVerses
             val verseFootnotes = bookContent.footnotesByVerse[chapter to v].orEmpty()
             val verseCrossRefs = bookContent.crossRefsByVerse[chapter to v].orEmpty()
+            var crossRefPreviews by remember(bookContent.book.id, chapter, v) { mutableStateOf<List<CrossRefPreview>>(emptyList()) }
+
+            LaunchedEffect(bookContent.book.id, chapter, v) {
+                crossRefPreviews = runCatching { repo.getCrossRefPreviews(verseCrossRefs.take(5)) }.getOrDefault(emptyList())
+            }
 
             VerseStudyBar(
                 palette = palette,
+                fontFamily = fontFamily,
                 reference = "${bookContent.book.shortName} $chapter:$v",
                 currentHighlightKey = highlightsByVerse[v]?.colorKey,
+                highlightStyleKey = settings.lastHighlightStyle,
                 isBookmarked = isBookmarked,
                 existingNote = existingNote,
                 footnotes = verseFootnotes.map { it.bodyPlain },
-                crossRefs = verseCrossRefs.filter { it.targetBookId != null && it.targetStartChapter != null }
-                    .map { Triple(it.displayText, it.targetBookId!!, Pair(it.targetStartChapter!!, it.targetStartVerse)) },
-                onHighlight = { key -> onToggleHighlight(v, key, snippet) },
+                crossRefPreviews = crossRefPreviews,
+                onHighlight = { key -> onToggleHighlight(v, key, settings.lastHighlightStyle, snippet) },
+                onToggleHighlightStyle = {
+                    val next = if (settings.lastHighlightStyle == "WASH") "UNDERLINE" else "WASH"
+                    onUpdateHighlightStyle(next)
+                },
+                onCopy = { onCopyVerse(v, snippet) },
                 onToggleBookmark = { onToggleBookmark(v) },
                 onSaveNote = { body -> onSaveNote(v, body) },
                 onJumpToRef = { bId, ch, tv -> onJumpTo(bId, ch, tv) },
@@ -534,11 +745,13 @@ private fun ReaderView(
 @Composable
 private fun ScriptureBlockView(
     palette: BsbPalette,
+    fontFamily: FontFamily,
     block: BlockEntity,
     bookContent: BookContent,
     settings: ReaderSettings,
     focusedVerse: Int?,
-    highlightsByVerse: Map<Int, String>,
+    highlightsByVerse: Map<Int, HighlightItem>,
+    notesByVerse: Map<Int, MarginNoteItem>,
     onSelectVerse: (Int) -> Unit,
 ) {
     if (block.style == "b") {
@@ -549,7 +762,7 @@ private fun ScriptureBlockView(
         Text(
             text = block.text,
             color = palette.inkSecondary,
-            fontFamily = FontFamily.Serif,
+            fontFamily = fontFamily,
             fontSize = (settings.fontSizeSp * 0.95f).sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
@@ -568,6 +781,7 @@ private fun ScriptureBlockView(
         else -> 12.dp
     }
     val isItalicBlock = block.style == "d" || block.style == "qa"
+    val isPoetry = block.style in setOf("q1", "q2", "qr", "li1", "li2")
 
     val segments = bookContent.segmentsByBlock[block.id].orEmpty()
     val spans = bookContent.spansByBlock[block.id].orEmpty()
@@ -584,9 +798,7 @@ private fun ScriptureBlockView(
             for (seg in segments) {
                 val sStart = seg.startChar.coerceIn(0, raw.length)
                 val sEnd = seg.endChar.coerceIn(sStart, raw.length)
-                if (sStart > cursor) {
-                    append(raw.substring(cursor, sStart))
-                }
+                if (sStart > cursor) append(raw.substring(cursor, sStart))
                 if (settings.showVerseNumbers && seg.segmentIndex == 0) {
                     withStyle(
                         SpanStyle(
@@ -598,16 +810,17 @@ private fun ScriptureBlockView(
                         append("${seg.verseNumber}\u00A0")
                     }
                 }
+                val hl = highlightsByVerse[seg.verseNumber]
                 val segBg = when {
                     focusedVerse == seg.verseNumber -> palette.selectionBg
-                    highlightsByVerse[seg.verseNumber] != null -> palette.highlightFor(highlightsByVerse[seg.verseNumber]!!).wash
+                    hl != null && hl.styleKey == "WASH" -> palette.highlightFor(hl.colorKey).wash
                     else -> Color.Transparent
                 }
+                val segDeco = if (hl != null && hl.styleKey == "UNDERLINE") TextDecoration.Underline else TextDecoration.None
                 val baseStart = length
-                withStyle(SpanStyle(background = segBg)) {
+                withStyle(SpanStyle(background = segBg, textDecoration = segDeco)) {
                     append(raw.substring(sStart, sEnd))
                 }
-                // Apply inline spans (wj red-letter, nd divine name)
                 for (sp in spans) {
                     val ovStart = maxOf(sp.startChar, sStart)
                     val ovEnd = minOf(sp.endChar, sEnd)
@@ -618,51 +831,70 @@ private fun ScriptureBlockView(
                             "wj" -> if (settings.redLetterEnabled) {
                                 addStyle(SpanStyle(color = palette.accent), relStart, relEnd)
                             }
-                            "nd" -> addStyle(
-                                SpanStyle(
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.6.sp,
-                                ),
-                                relStart,
-                                relEnd,
-                            )
+                            "nd" -> addStyle(SpanStyle(fontWeight = FontWeight.Medium, letterSpacing = 0.6.sp), relStart, relEnd)
                         }
                     }
                 }
                 cursor = sEnd
             }
-            if (cursor < raw.length) {
-                append(raw.substring(cursor))
-            }
+            if (cursor < raw.length) append(raw.substring(cursor))
         }
     }
 
-    Text(
-        text = annotated,
-        color = palette.ink,
-        fontFamily = FontFamily.Serif,
-        fontStyle = if (isItalicBlock) FontStyle.Italic else FontStyle.Normal,
-        fontSize = settings.fontSizeSp.sp,
-        lineHeight = (settings.fontSizeSp * settings.lineHeightMultiplier).sp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = primaryVerse != null) {
-                primaryVerse?.let { onSelectVerse(it) }
+    Column(modifier = Modifier.fillMaxWidth().padding(start = startIndent, bottom = bottomPad)) {
+        Text(
+            text = annotated,
+            color = palette.ink,
+            fontFamily = fontFamily,
+            fontStyle = if (isItalicBlock) FontStyle.Italic else FontStyle.Normal,
+            fontSize = settings.fontSizeSp.sp,
+            lineHeight = (settings.fontSizeSp * settings.lineHeightMultiplier).sp,
+            textAlign = if (settings.justifyText && !isPoetry) TextAlign.Justify else TextAlign.Start,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = primaryVerse != null) {
+                    primaryVerse?.let { onSelectVerse(it) }
+                },
+        )
+
+        // Inline collapsible margin note indicator below annotated verses
+        val blockNotes = segments.mapNotNull { notesByVerse[it.verseNumber] }.distinctBy { it.verseId }
+        blockNotes.forEach { note ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .border(1.dp, palette.hairline, SquareShape)
+                    .background(palette.surfaceSubtle, SquareShape)
+                    .clickable { onSelectVerse(note.verseNumber) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "Note (${note.chapterNumber}:${note.verseNumber}): ${note.body}",
+                    color = palette.inkSecondary,
+                    fontFamily = fontFamily,
+                    fontSize = 12.5.sp,
+                    fontStyle = FontStyle.Italic,
+                )
             }
-            .padding(start = startIndent, bottom = bottomPad),
-    )
+        }
+    }
 }
 
 @Composable
 private fun VerseStudyBar(
     palette: BsbPalette,
+    fontFamily: FontFamily,
     reference: String,
     currentHighlightKey: String?,
+    highlightStyleKey: String,
     isBookmarked: Boolean,
     existingNote: String,
     footnotes: List<String>,
-    crossRefs: List<Triple<String, Int, Pair<Int, Int?>>>,
+    crossRefPreviews: List<CrossRefPreview>,
     onHighlight: (String) -> Unit,
+    onToggleHighlightStyle: () -> Unit,
+    onCopy: () -> Unit,
     onToggleBookmark: () -> Unit,
     onSaveNote: (String) -> Unit,
     onJumpToRef: (Int, Int, Int?) -> Unit,
@@ -683,31 +915,23 @@ private fun VerseStudyBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = reference,
-                color = palette.ink,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(reference, color = palette.ink, fontFamily = fontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 palette.highlights.values.forEach { pigment ->
                     val selected = currentHighlightKey == pigment.key
                     Box(
                         modifier = Modifier
                             .size(22.dp)
                             .background(pigment.swatch, SquareShape)
-                            .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) palette.ink else palette.hairline,
-                                shape = SquareShape,
-                            )
+                            .border(if (selected) 2.dp else 1.dp, if (selected) palette.ink else palette.hairline, SquareShape)
                             .clickable { onHighlight(pigment.key) },
                     )
                 }
-                EditorialButton(palette, if (isBookmarked) "Bookmarked" else "Bookmark", onToggleBookmark)
-                EditorialButton(palette, if (editingNote) "Close Note" else "Note", { editingNote = !editingNote })
-                EditorialButton(palette, "Done", onDismiss)
+                EditorialButton(palette, if (highlightStyleKey == "WASH") "Wash" else "Line", fontFamily, onClick = onToggleHighlightStyle)
+                EditorialButton(palette, "Copy", fontFamily, onClick = onCopy)
+                EditorialButton(palette, if (isBookmarked) "Saved" else "Save", fontFamily, selected = isBookmarked, onClick = onToggleBookmark)
+                EditorialButton(palette, "Note", fontFamily, selected = editingNote) { editingNote = !editingNote }
+                EditorialButton(palette, "Done", fontFamily, onClick = onDismiss)
             }
         }
 
@@ -716,7 +940,7 @@ private fun VerseStudyBar(
             OutlinedTextField(
                 value = noteDraft,
                 onValueChange = { noteDraft = it },
-                placeholder = { Text("Write a margin note…", color = palette.inkMuted) },
+                placeholder = { Text("Write a margin note…", color = palette.inkMuted, fontFamily = fontFamily) },
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = palette.ink,
@@ -726,506 +950,40 @@ private fun VerseStudyBar(
                 ),
             )
             Spacer(Modifier.height(8.dp))
-            EditorialButton(palette, "Save Note") {
+            EditorialButton(palette, "Save Note", fontFamily) {
                 onSaveNote(noteDraft)
                 editingNote = false
             }
-        } else if (existingNote.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Note: $existingNote",
-                color = palette.inkSecondary,
-                fontSize = 13.sp,
-                fontStyle = FontStyle.Italic,
-            )
         }
 
         if (footnotes.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             footnotes.take(3).forEach { fn ->
-                Text(
-                    text = "• $fn",
-                    color = palette.inkSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
+                Text("• $fn", color = palette.inkSecondary, fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
 
-        if (crossRefs.isNotEmpty()) {
+        if (crossRefPreviews.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                crossRefs.take(5).forEach { (label, bId, chV) ->
-                    EditorialButton(palette, label) {
-                        onJumpToRef(bId, chV.first, chV.second)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PickerView(
-    palette: BsbPalette,
-    books: List<BookEntity>,
-    currentBookId: Int,
-    currentChapter: Int,
-    onQuickJump: (String) -> Unit,
-    onSelectChapter: (Int, Int) -> Unit,
-) {
-    var quickInput by remember { mutableStateOf("") }
-    var selectedBook by remember(books, currentBookId) {
-        mutableStateOf(books.firstOrNull { it.id == currentBookId })
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 860.dp)
-            .padding(20.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                value = quickInput,
-                onValueChange = { quickInput = it },
-                placeholder = { Text("Jump to reference (e.g. John 3:16, Ps 23)", color = palette.inkMuted) },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = palette.ink,
-                    unfocusedTextColor = palette.ink,
-                    focusedBorderColor = palette.accent,
-                    unfocusedBorderColor = palette.hairline,
-                ),
-            )
-            EditorialButton(palette, "Go") { onQuickJump(quickInput) }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .border(1.dp, palette.hairline, SquareShape),
-            ) {
-                items(books, key = { it.id }) { book ->
-                    val isSel = selectedBook?.id == book.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(if (isSel) palette.accentSubtle else Color.Transparent)
-                            .clickable { selectedBook = book }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = book.name,
-                            color = if (isSel) palette.accent else palette.ink,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
-                            fontSize = 15.sp,
-                        )
-                        Text(
-                            text = "${book.chapterCount} ch",
-                            color = palette.inkMuted,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .border(1.dp, palette.hairline, SquareShape)
-                    .padding(14.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                val b = selectedBook
-                if (b != null) {
-                    Text(
-                        text = b.name,
-                        color = palette.ink,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 20.sp,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    val chapters = (1..b.chapterCount).toList()
-                    chapters.chunked(6).forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            row.forEach { ch ->
-                                val isCur = b.id == currentBookId && ch == currentChapter
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .border(1.dp, if (isCur) palette.accent else palette.hairline, SquareShape)
-                                        .background(if (isCur) palette.accentSubtle else palette.surfaceSubtle, SquareShape)
-                                        .clickable { onSelectChapter(b.id, ch) }
-                                        .padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = ch.toString(),
-                                        color = if (isCur) palette.accent else palette.ink,
-                                        fontSize = 14.sp,
-                                    )
-                                }
-                            }
-                            repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchView(
-    palette: BsbPalette,
-    repo: WebBibleRepository,
-    onOpenResult: (SearchResultItem) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(SearchScopeFilter.ALL) }
-    var caseSensitive by remember { mutableStateOf(false) }
-    var searching by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<List<SearchResultItem>>(emptyList()) }
-
-    fun runSearch() {
-        scope.launch {
-            searching = true
-            results = runCatching {
-                repo.search(rawQuery = query, scope = filter, caseSensitive = caseSensitive)
-            }.getOrDefault(emptyList())
-            searching = false
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 760.dp)
-            .padding(20.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search scripture (use \"quotes\" for phrases)…", color = palette.inkMuted) },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = palette.ink,
-                    unfocusedTextColor = palette.ink,
-                    focusedBorderColor = palette.accent,
-                    unfocusedBorderColor = palette.hairline,
-                ),
-            )
-            EditorialButton(palette, "Search") { runSearch() }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SearchScopeFilter.entries.forEach { sf ->
-                val sel = filter == sf
-                Box(
-                    modifier = Modifier
-                        .border(1.dp, if (sel) palette.accent else palette.hairline, SquareShape)
-                        .background(if (sel) palette.accentSubtle else Color.Transparent, SquareShape)
-                        .clickable {
-                            filter = sf
-                            if (query.isNotBlank()) runSearch()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(sf.label, color = if (sel) palette.accent else palette.inkSecondary, fontSize = 13.sp)
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .border(1.dp, if (caseSensitive) palette.accent else palette.hairline, SquareShape)
-                    .background(if (caseSensitive) palette.accentSubtle else Color.Transparent, SquareShape)
-                    .clickable {
-                        caseSensitive = !caseSensitive
-                        if (query.isNotBlank()) runSearch()
-                    }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Text("Match Case", color = if (caseSensitive) palette.accent else palette.inkSecondary, fontSize = 13.sp)
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-        if (searching) {
-            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp)
-            }
-        } else {
-            Text(
-                text = if (query.isBlank()) "Enter a word or phrase to search all 31,086 verses." else "${results.size} results",
-                color = palette.inkMuted,
-                fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                items(results, key = { "${it.bookId}:${it.chapterNumber}:${it.verseNumber}" }) { item ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenResult(item) }
-                            .padding(vertical = 10.dp),
-                    ) {
-                        Text(
-                            text = item.referenceLabel,
-                            color = palette.accent,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = item.text,
-                            color = palette.ink,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                        )
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibraryView(
-    palette: BsbPalette,
-    archive: WebUserArchive,
-    onJumpTo: (Int, Int, Int?) -> Unit,
-    onRemoveHighlight: (Int) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 760.dp)
-            .padding(20.dp)
-            .verticalScroll(rememberScrollState()),
-    ) {
-        Text("Bookmarks (${archive.bookmarks.size})", color = palette.ink, fontFamily = FontFamily.Serif, fontSize = 18.sp)
-        Spacer(Modifier.height(8.dp))
-        if (archive.bookmarks.isEmpty()) {
-            Text("No bookmarks yet. Click any verse in the reader to bookmark it.", color = palette.inkMuted, fontSize = 13.sp)
-        } else {
-            archive.bookmarks.forEach { bm ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onJumpTo(bm.bookId, bm.chapterNumber, bm.verseNumber) }
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(bm.label, color = palette.accent, fontFamily = FontFamily.Serif, fontSize = 15.sp)
-                    Text("Open →", color = palette.inkMuted, fontSize = 13.sp)
-                }
-                HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-        Text("Highlights (${archive.highlights.size})", color = palette.ink, fontFamily = FontFamily.Serif, fontSize = 18.sp)
-        Spacer(Modifier.height(8.dp))
-        if (archive.highlights.isEmpty()) {
-            Text("No highlights yet.", color = palette.inkMuted, fontSize = 13.sp)
-        } else {
-            archive.highlights.forEach { hl ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onJumpTo(hl.bookId, hl.chapterNumber, hl.verseNumber) }
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "${hl.bookName} ${hl.chapterNumber}:${hl.verseNumber}",
-                            color = palette.highlightFor(hl.colorKey).pen,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                        )
-                        Text(hl.snippet, color = palette.inkSecondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    EditorialButton(palette, "Remove") { onRemoveHighlight(hl.verseId) }
-                }
-                HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-        Text("Margin Notes (${archive.notes.size})", color = palette.ink, fontFamily = FontFamily.Serif, fontSize = 18.sp)
-        Spacer(Modifier.height(8.dp))
-        if (archive.notes.isEmpty()) {
-            Text("No margin notes yet.", color = palette.inkMuted, fontSize = 13.sp)
-        } else {
-            archive.notes.forEach { note ->
+            crossRefPreviews.take(3).forEach { preview ->
+                val xref = preview.crossRef
+                val targetBookId = xref.targetBookId ?: return@forEach
+                val targetCh = xref.targetStartChapter ?: return@forEach
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onJumpTo(note.bookId, note.chapterNumber, note.verseNumber) }
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 3.dp)
+                        .border(1.dp, palette.hairline, SquareShape)
+                        .background(palette.paper, SquareShape)
+                        .clickable { onJumpToRef(targetBookId, targetCh, xref.targetStartVerse) }
+                        .padding(8.dp),
                 ) {
-                    Text(
-                        "${note.bookName} ${note.chapterNumber}:${note.verseNumber}",
-                        color = palette.accent,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                    )
-                    Text(note.body, color = palette.ink, fontSize = 14.sp)
-                }
-                HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsView(
-    palette: BsbPalette,
-    settings: ReaderSettings,
-    onUpdate: ((ReaderSettings) -> ReaderSettings) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 720.dp)
-            .padding(20.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("Paper Palette", color = palette.ink, fontFamily = FontFamily.Serif, fontSize = 18.sp)
-        ReadingTheme.entries.chunked(4).forEach { row ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { t ->
-                    val sel = settings.theme == t
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(1.dp, if (sel) palette.accent else palette.hairline, SquareShape)
-                            .background(if (sel) palette.accentSubtle else palette.surfaceSubtle, SquareShape)
-                            .clickable { onUpdate { it.copy(theme = t) } }
-                            .padding(vertical = 10.dp, horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(t.shortLabel, color = if (sel) palette.accent else palette.ink, fontSize = 13.sp)
+                    Text(xref.displayText, color = palette.accent, fontFamily = fontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (preview.previewText.isNotBlank()) {
+                        Text(preview.previewText, color = palette.inkSecondary, fontFamily = fontFamily, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-
-        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Font Size (${settings.fontSizeSp.toInt()} sp)", color = palette.ink, fontSize = 15.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                EditorialButton(palette, "A−") {
-                    onUpdate { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceIn(13f, 32f)) }
-                }
-                EditorialButton(palette, "A+") {
-                    onUpdate { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceIn(13f, 32f)) }
-                }
-            }
-        }
-
-        SettingToggleRow(palette, "Words of Jesus in Red", settings.redLetterEnabled) { v ->
-            onUpdate { it.copy(redLetterEnabled = v) }
-        }
-        SettingToggleRow(palette, "Show Verse Numbers", settings.showVerseNumbers) { v ->
-            onUpdate { it.copy(showVerseNumbers = v) }
-        }
-        SettingToggleRow(palette, "Show Section Headings", settings.showSectionHeadings) { v ->
-            onUpdate { it.copy(showSectionHeadings = v) }
-        }
-
-        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-        Text("Canonical Order", color = palette.ink, fontSize = 15.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CanonOrder.entries.forEach { order ->
-                val sel = settings.canonOrder == order
-                Box(
-                    modifier = Modifier
-                        .border(1.dp, if (sel) palette.accent else palette.hairline, SquareShape)
-                        .background(if (sel) palette.accentSubtle else Color.Transparent, SquareShape)
-                        .clickable { onUpdate { it.copy(canonOrder = order) } }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(order.label, color = if (sel) palette.accent else palette.inkSecondary, fontSize = 13.sp)
-                }
-            }
-        }
-
-        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-        Text(
-            text = "Berean Standard Bible (BSB) — CC0 Public Domain. Running on Kotlin/Compose Multiplatform (Wasm) at bible.mybuggy.dev.",
-            color = palette.inkMuted,
-            fontSize = 12.sp,
-        )
-    }
-}
-
-@Composable
-private fun SettingToggleRow(
-    palette: BsbPalette,
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(label, color = palette.ink, fontSize = 15.sp)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun EditorialButton(
-    palette: BsbPalette,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .border(1.dp, palette.hairline, SquareShape)
-            .background(palette.surfaceSubtle, SquareShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-    ) {
-        Text(label, color = palette.ink, fontSize = 13.sp)
     }
 }

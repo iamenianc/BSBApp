@@ -166,6 +166,18 @@ data class BookContent(
     fun blocksForChapter(chapter: Int): List<BlockEntity> =
         blocks.filter { it.chapterNumber == chapter }
 
+    fun maxVerseForChapter(chapter: Int): Int {
+        var maxV = 0
+        for (b in blocks) {
+            if (b.chapterNumber != chapter) continue
+            val ev = b.endVerse ?: b.startVerse ?: continue
+            if (ev > maxV) maxV = ev
+        }
+        return maxV.takeIf { it > 0 }
+            ?: chapters.firstOrNull { it.chapterNumber == chapter }?.verseCount?.coerceAtLeast(1)
+            ?: 1
+    }
+
     fun verseText(chapter: Int, verse: Int): String {
         val sb = StringBuilder()
         var first = true
@@ -203,15 +215,63 @@ enum class ReadingTheme(val label: String, val shortLabel: String, val isDark: B
     HIGH_CONTRAST_DARK("High-Contrast Night", "HC Night", true),
 }
 
+enum class FontChoice(val label: String, val subtitle: String, val shortLabel: String) {
+    LITERATA("Literata", "Book serif with optical sizing", "Literata"),
+    EB_GARAMOND("EB Garamond", "Classical Renaissance serif", "Garamond"),
+    SOURCE_SERIF_4("Source Serif 4", "Transitional serif with optical sizing", "Source Serif"),
+    SPECTRAL("Spectral", "Refined French editorial serif", "Spectral"),
+    ALEGREYA("Alegreya", "Calligraphic literary serif", "Alegreya"),
+    ATKINSON_HYPERLEGIBLE("Atkinson Hyperlegible", "High-legibility humanist sans", "Atkinson"),
+}
+
+enum class ReadingMode(val label: String) {
+    SCROLL("Continuous Scroll"),
+    PAGINATED("Paginated Pages"),
+}
+
 enum class CanonOrder(val label: String) {
     PROTESTANT("Protestant 66-Book"),
     TANAKH("Hebrew Tanakh + NT"),
+}
+
+enum class CopyFormat(val label: String) {
+    WITH_CITATION("With Citation"),
+    PLAIN_PROSE("Plain Prose"),
+    WITH_VERSE_NUMBERS("Numbered"),
+}
+
+enum class ChapterNumeralStyle(val label: String) {
+    MARGIN("Margin Numeral"),
+    DROP("Drop Numeral"),
 }
 
 enum class SearchScopeFilter(val label: String) {
     ALL("All"),
     OT("Old Testament"),
     NT("New Testament"),
+}
+
+object ReaderBounds {
+    const val MIN_FONT_SIZE_SP = 11f
+    const val MAX_FONT_SIZE_SP = 38f
+    const val FONT_SIZE_STEP_SP = 0.5f
+
+    const val MIN_LINE_HEIGHT = 1.15f
+    const val MAX_LINE_HEIGHT = 2.25f
+    const val LINE_HEIGHT_STEP = 0.05f
+
+    const val MIN_MARGIN_SCALE = 0.0f
+    const val MAX_MARGIN_SCALE = 2.25f
+    const val MARGIN_SCALE_STEP = 0.05f
+}
+
+data class JumpReturnPoint(
+    val bookId: Int,
+    val bookShortName: String,
+    val chapterNumber: Int,
+    val verseNumber: Int,
+) {
+    val label: String get() = "$bookShortName $chapterNumber:$verseNumber"
 }
 
 data class SearchResultItem(
@@ -226,6 +286,12 @@ data class SearchResultItem(
     val referenceLabel: String get() = "$shortName $chapterNumber:$verseNumber"
 }
 
+data class CrossRefPreview(
+    val crossRef: CrossRefEntity,
+    val targetBookName: String,
+    val previewText: String,
+)
+
 @Serializable
 data class LastReadPosition(
     val bookId: Int = 1,
@@ -237,12 +303,25 @@ data class LastReadPosition(
 @Serializable
 data class ReaderSettings(
     val theme: ReadingTheme = ReadingTheme.WARM_CREAM,
+    val followSystemTheme: Boolean = false,
+    val preferredLightTheme: ReadingTheme = ReadingTheme.WARM_CREAM,
+    val preferredDarkTheme: ReadingTheme = ReadingTheme.SOFT_CHARCOAL,
+    val fontChoice: FontChoice = FontChoice.LITERATA,
     val fontSizeSp: Float = 18f,
-    val lineHeightMultiplier: Float = 1.6f,
+    val lineHeightMultiplier: Float = 1.58f,
+    val marginScale: Float = 1.0f,
+    val readingMode: ReadingMode = ReadingMode.SCROLL,
     val redLetterEnabled: Boolean = true,
+    val justifyText: Boolean = true,
     val showVerseNumbers: Boolean = false,
     val showSectionHeadings: Boolean = false,
+    val eInkMode: Boolean = false,
+    val lastHighlightStyle: String = "WASH",
     val canonOrder: CanonOrder = CanonOrder.PROTESTANT,
+    val copyFormat: CopyFormat = CopyFormat.WITH_CITATION,
+    val chapterNumeralStyle: ChapterNumeralStyle = ChapterNumeralStyle.MARGIN,
+    val pickerCompactGrid: Boolean = false,
+    val pickerPickVerseMode: Boolean = false,
     val lastRead: LastReadPosition = LastReadPosition(),
 )
 
@@ -254,6 +333,7 @@ data class HighlightItem(
     val chapterNumber: Int,
     val verseNumber: Int,
     val colorKey: String,
+    val styleKey: String = "WASH",
     val snippet: String,
     val createdAt: Long,
 )
@@ -281,10 +361,21 @@ data class BookmarkItem(
 )
 
 @Serializable
+data class ReadingHistoryItem(
+    val bookId: Int,
+    val bookName: String,
+    val chapterNumber: Int,
+    val verseNumber: Int,
+    val visitedAt: Long,
+)
+
+@Serializable
 data class WebUserArchive(
-    val version: Int = 1,
+    val version: Int = 2,
     val settings: ReaderSettings = ReaderSettings(),
     val highlights: List<HighlightItem> = emptyList(),
     val notes: List<MarginNoteItem> = emptyList(),
     val bookmarks: List<BookmarkItem> = emptyList(),
+    val history: List<ReadingHistoryItem> = emptyList(),
+    val visitedChaptersByBook: Map<Int, List<Int>> = emptyMap(),
 )

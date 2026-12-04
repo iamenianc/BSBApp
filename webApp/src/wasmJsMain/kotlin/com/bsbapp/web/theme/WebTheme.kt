@@ -1,5 +1,6 @@
 package com.bsbapp.web.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -8,7 +9,27 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import bsbapp.webapp.generated.resources.Res
+import bsbapp.webapp.generated.resources.alegreya_italic_variable
+import bsbapp.webapp.generated.resources.alegreya_variable
+import bsbapp.webapp.generated.resources.atkinson_next_italic_variable
+import bsbapp.webapp.generated.resources.atkinson_next_variable
+import bsbapp.webapp.generated.resources.eb_garamond_italic_variable
+import bsbapp.webapp.generated.resources.eb_garamond_variable
+import bsbapp.webapp.generated.resources.literata_italic_variable
+import bsbapp.webapp.generated.resources.literata_variable
+import bsbapp.webapp.generated.resources.source_serif_4_italic_variable
+import bsbapp.webapp.generated.resources.source_serif_4_variable
+import bsbapp.webapp.generated.resources.spectral_italic
+import bsbapp.webapp.generated.resources.spectral_regular
+import bsbapp.webapp.generated.resources.spectral_semibold
+import com.bsbapp.web.data.FontChoice
+import com.bsbapp.web.data.ReaderSettings
 import com.bsbapp.web.data.ReadingTheme
+import org.jetbrains.compose.resources.Font
 
 @Immutable
 data class HighlightPigment(
@@ -130,14 +151,60 @@ object BsbPalettes {
     }
 }
 
+@Composable
+fun rememberBsbFontFamily(choice: FontChoice): FontFamily = when (choice) {
+    FontChoice.LITERATA -> FontFamily(
+        Font(Res.font.literata_variable, FontWeight.Normal),
+        Font(Res.font.literata_variable, FontWeight.Medium),
+        Font(Res.font.literata_variable, FontWeight.SemiBold),
+        Font(Res.font.literata_italic_variable, FontWeight.Normal, FontStyle.Italic),
+    )
+    FontChoice.EB_GARAMOND -> FontFamily(
+        Font(Res.font.eb_garamond_variable, FontWeight.Normal),
+        Font(Res.font.eb_garamond_variable, FontWeight.Medium),
+        Font(Res.font.eb_garamond_variable, FontWeight.SemiBold),
+        Font(Res.font.eb_garamond_italic_variable, FontWeight.Normal, FontStyle.Italic),
+    )
+    FontChoice.SOURCE_SERIF_4 -> FontFamily(
+        Font(Res.font.source_serif_4_variable, FontWeight.Normal),
+        Font(Res.font.source_serif_4_variable, FontWeight.Medium),
+        Font(Res.font.source_serif_4_variable, FontWeight.SemiBold),
+        Font(Res.font.source_serif_4_italic_variable, FontWeight.Normal, FontStyle.Italic),
+    )
+    FontChoice.SPECTRAL -> FontFamily(
+        Font(Res.font.spectral_regular, FontWeight.Normal),
+        Font(Res.font.spectral_semibold, FontWeight.Medium),
+        Font(Res.font.spectral_semibold, FontWeight.SemiBold),
+        Font(Res.font.spectral_italic, FontWeight.Normal, FontStyle.Italic),
+    )
+    FontChoice.ALEGREYA -> FontFamily(
+        Font(Res.font.alegreya_variable, FontWeight.Normal),
+        Font(Res.font.alegreya_variable, FontWeight.Medium),
+        Font(Res.font.alegreya_variable, FontWeight.SemiBold),
+        Font(Res.font.alegreya_italic_variable, FontWeight.Normal, FontStyle.Italic),
+    )
+    FontChoice.ATKINSON_HYPERLEGIBLE -> FontFamily(
+        Font(Res.font.atkinson_next_variable, FontWeight.Normal),
+        Font(Res.font.atkinson_next_variable, FontWeight.Medium),
+        Font(Res.font.atkinson_next_variable, FontWeight.SemiBold),
+        Font(Res.font.atkinson_next_italic_variable, FontWeight.Normal, FontStyle.Italic),
+    )
+}
+
 val LocalBsbPalette = staticCompositionLocalOf { BsbPalettes.WarmCream }
 
 @Composable
 fun BsbWebTheme(
-    theme: ReadingTheme,
+    settings: ReaderSettings,
     content: @Composable () -> Unit,
 ) {
-    val palette = BsbPalettes.forTheme(theme)
+    val systemDark = isSystemInDarkTheme()
+    val effectiveTheme = if (settings.followSystemTheme) {
+        if (systemDark) settings.preferredDarkTheme else settings.preferredLightTheme
+    } else {
+        settings.theme
+    }
+    val palette = BsbPalettes.forTheme(effectiveTheme)
     val colorScheme = if (palette.isDark) {
         darkColorScheme(
             primary = palette.accent,
