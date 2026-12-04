@@ -329,6 +329,10 @@ class FakeReaderPreferencesStore(
             fontSizeSp = snapshot.fontSizeSp.coerceIn(ReaderBounds.MIN_FONT_SIZE_SP, ReaderBounds.MAX_FONT_SIZE_SP),
             lineHeightMultiplier = snapshot.lineHeightMultiplier.coerceIn(ReaderBounds.MIN_LINE_HEIGHT, ReaderBounds.MAX_LINE_HEIGHT),
             marginScale = snapshot.marginScale.coerceIn(ReaderBounds.MIN_MARGIN_SCALE, ReaderBounds.MAX_MARGIN_SCALE),
+            landscapeWidthFraction = snapshot.landscapeWidthFraction.coerceIn(
+                ReaderBounds.MIN_LANDSCAPE_WIDTH_FRACTION,
+                ReaderBounds.MAX_LANDSCAPE_WIDTH_FRACTION,
+            ),
             readingMode = enumOrDefault(snapshot.readingMode, ReadingMode.SCROLL),
             redLetterEnabled = snapshot.redLetterEnabled,
             justifyText = snapshot.justifyText,
@@ -379,6 +383,17 @@ class FakeReaderPreferencesStore(
 
     override suspend fun updateMarginScale(scale: Float) {
         state.update { it.copy(marginScale = scale.coerceIn(ReaderBounds.MIN_MARGIN_SCALE, ReaderBounds.MAX_MARGIN_SCALE)) }
+    }
+
+    override suspend fun updateLandscapeWidthFraction(fraction: Float) {
+        state.update {
+            it.copy(
+                landscapeWidthFraction = fraction.coerceIn(
+                    ReaderBounds.MIN_LANDSCAPE_WIDTH_FRACTION,
+                    ReaderBounds.MAX_LANDSCAPE_WIDTH_FRACTION,
+                )
+            )
+        }
     }
 
     override suspend fun updateReadingMode(mode: ReadingMode) {

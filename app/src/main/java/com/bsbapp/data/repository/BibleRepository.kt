@@ -127,6 +127,23 @@ data class BookContent(
     }
 
     /**
+     * Maps (chapterNumber, verseNumber) -> first content block ID containing that verse,
+     * so each verse renders at most one unified right-margin indicator even across multi-line poetry.
+     */
+    val firstContentBlockIdByVerse: Map<Pair<Int, Int>, Int> by lazy {
+        val map = HashMap<Pair<Int, Int>, Int>(blocks.size)
+        for (b in blocks) {
+            if (b.isHeading == 1 || b.isParallelRef == 1 || b.style == "b") continue
+            val sv = b.startVerse ?: continue
+            val ev = b.endVerse ?: sv
+            for (v in sv..ev) {
+                map.putIfAbsent(b.chapterNumber to v, b.id)
+            }
+        }
+        map
+    }
+
+    /**
      * Maps (chapterNumber, verseNumber) -> last content block ID containing that verse,
      * so inline margin notes attach once below the final poetic line instead of duplicating.
      */

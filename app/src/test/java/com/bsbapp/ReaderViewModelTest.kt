@@ -9,6 +9,7 @@ import com.bsbapp.data.repository.BibleRepository
 import com.bsbapp.data.repository.UserDataRepository
 import com.bsbapp.ui.reader.ReaderUndoAction
 import com.bsbapp.ui.reader.ReaderViewModel
+import com.bsbapp.ui.reader.TappedVerseIndicator
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -199,20 +200,21 @@ class ReaderViewModelTest {
         runCurrent()
         val genBlock = vm.uiState.value.bookContent!!.blocks[1]
 
-        // 1. Clean canvas tap summons BOTH chrome and VersePeekCue
+        // 1. Clean tap on verse with footnote auto-opens referenceSheet + dotted underline without bottom nav chrome
         vm.onVerseTapped(genBlock, rawCharOffset = 5)
-        runCurrent()
-        assertTrue(vm.uiState.value.chromeVisible)
-        assertEquals("Genesis 1:1", vm.uiState.value.versePeek?.coordinateLabel)
-        assertEquals(1, vm.uiState.value.versePeek?.footnoteCount)
-
-        // 2. Second tap dismisses BOTH chrome and versePeek
-        vm.onMarginOrWhitespaceTapped()
         runCurrent()
         assertFalse(vm.uiState.value.chromeVisible)
         assertNull(vm.uiState.value.versePeek)
+        assertNotNull(vm.uiState.value.referenceSheet)
+        assertEquals(TappedVerseIndicator(1, 1, 1), vm.uiState.value.tappedVerseIndicator)
 
-        // 3. Margin whitespace tap on clean canvas also summons chrome + peek
+        // 2. Second tap dismisses referenceSheet AND clears dotted underline
+        vm.onMarginOrWhitespaceTapped()
+        runCurrent()
+        assertNull(vm.uiState.value.referenceSheet)
+        assertNull(vm.uiState.value.tappedVerseIndicator)
+
+        // 3. Margin whitespace tap on clean canvas still summons chrome + peek
         vm.onMarginOrWhitespaceTapped()
         runCurrent()
         assertTrue(vm.uiState.value.chromeVisible)
@@ -245,6 +247,81 @@ class ReaderViewModelTest {
         vm.onMarginOrWhitespaceTapped()
         runCurrent()
         assertNull(vm.uiState.value.noteEditor)
+    }
+
+    @Test
+    fun singleTapAutoActivatesNotesFootnotesCrossRefsAndManagesDottedUnderlineLifecycle() = runTest(mainRule.dispatcher) {
+        val (vm, dao, _) = createEnv()
+        runCurrent()
+
+        // Switch to Psalms: v1 (q1 id=202) has footnotes; v2 (id=204) is a plain verse
+        vm.jumpToPassage(19, 1, 1, pushBackStack = false)
+        runCurrent()
+        vm.dismissVersePeek() // Clear arrival peek before testing clean-canvas single taps
+        runCurrent()
+        val psa = vm.uiState.value.bookContent!!
+        val q1 = psa.blocks.first { it.id == 202 }
+        val v2 = psa.blocks.first { it.id == 204 }
+
+        // 1. Plain verse (v2): dotted underline + VersePeek, NO bottom nav chrome, NO reference sheet
+        vm.onVerseTapped(v2, rawCharOffset = 2)
+        runCurrent()
+        assertEquals(TappedVerseIndicator(19, 1, 2), vm.uiState.value.tappedVerseIndicator)
+        assertEquals("Psalms 1:2", vm.uiState.value.versePeek?.coordinateLabel)
+        assertFalse(vm.uiState.value.chromeVisible)
+        assertNull(vm.uiState.value.referenceSheet)
+
+        // Dismissing VersePeek clears dotted underline
+        vm.dismissVersePeek()
+        runCurrent()
+        assertNull(vm.uiState.value.versePeek)
+        assertNull(vm.uiState.value.tappedVerseIndicator)
+
+        // 2. Add a user margin note on v2, collapse it, then single-tap v2 -> expands inline note + dotted underline
+        vm.startWordSelection(v2, 0)
+        vm.openNoteEditorFromSelection()
+        vm.updateNoteEditorBody("Quiet waters")
+        vm.saveActiveNote()
+        runCurrent()
+        val v2NoteId = dao.getAllNotes().single().id
+        vm.toggleMarginNoteExpanded(v2NoteId)
+        assertFalse(v2NoteId in vm.uiState.value.expandedNoteIds)
+
+        vm.onVerseTapped(v2, rawCharOffset = 2)
+        runCurrent()
+        assertTrue("Single tap should auto-expand inline note", v2NoteId in vm.uiState.value.expandedNoteIds)
+        assertEquals(TappedVerseIndicator(19, 1, 2), vm.uiState.value.tappedVerseIndicator)
+        assertNull(vm.uiState.value.referenceSheet)
+        assertNull(vm.uiState.value.versePeek)
+        assertFalse(vm.uiState.value.chromeVisible)
+
+        // Scrolling (dissolveChrome = true) clears dotted underline
+        vm.onReadingPositionChanged(1, 2, v2.id, scrollFraction = 0.2f, dissolveChrome = true)
+        runCurrent()
+        assertNull(vm.uiState.value.tappedVerseIndicator)
+
+        // 3. Verse with BOTH collapsed user note AND footnotes (q1 / Psalm 1:1): expands note AND opens referenceSheet
+        vm.startWordSelection(q1, 0)
+        vm.openNoteEditorFromSelection()
+        vm.updateNoteEditorBody("Shepherd note")
+        vm.saveActiveNote()
+        runCurrent()
+        val v1NoteId = dao.getAllNotes().first { it.body == "Shepherd note" }.id
+        vm.toggleMarginNoteExpanded(v1NoteId)
+        assertFalse(v1NoteId in vm.uiState.value.expandedNoteIds)
+
+        vm.onVerseTapped(q1, rawCharOffset = 5)
+        runCurrent()
+        assertTrue(v1NoteId in vm.uiState.value.expandedNoteIds)
+        assertNotNull(vm.uiState.value.referenceSheet)
+        assertEquals(TappedVerseIndicator(19, 1, 1), vm.uiState.value.tappedVerseIndicator)
+        assertFalse(vm.uiState.value.chromeVisible)
+
+        // Dismissing reference sheet clears dotted underline
+        vm.dismissReferenceSheet()
+        runCurrent()
+        assertNull(vm.uiState.value.referenceSheet)
+        assertNull(vm.uiState.value.tappedVerseIndicator)
     }
 
     @Test
@@ -292,7 +369,7 @@ class ReaderViewModelTest {
         assertEquals("UNDERLINE", dao.getAllHighlights().single().styleKey)
         assertEquals("UNDERLINE", vm.uiState.value.activeSelection?.existingHighlightStyleKey)
 
-        // Clear selection, then verify hasHighlightAt & 1-tap highlight re-open
+        // Clear selection, then verify hasHighlightAt; single tap prioritizes references, long-press edits highlight
         vm.clearSelection()
         runCurrent()
         assertTrue(vm.hasHighlightAt(q1, 5))
@@ -300,8 +377,21 @@ class ReaderViewModelTest {
 
         vm.onVerseTapped(q1, 5)
         runCurrent()
-        assertNotNull("1-tap on highlight should reopen selection bar", vm.uiState.value.activeSelection)
-        assertNotNull(vm.uiState.value.activeSelection?.existingHighlightId)
+        assertNotNull("Single tap on highlighted verse with footnotes should auto-open references", vm.uiState.value.referenceSheet)
+        assertEquals(TappedVerseIndicator(19, 1, 1), vm.uiState.value.tappedVerseIndicator)
+        assertNull(vm.uiState.value.activeSelection)
+        vm.dismissReferenceSheet()
+        runCurrent()
+
+        vm.startWordSelection(q1, 5)
+        runCurrent()
+        val preselected = vm.uiState.value.activeSelection
+        assertNotNull("Long-press on highlight should open selection bar for editing", preselected)
+        assertNotNull(preselected?.existingHighlightId)
+        assertEquals("Long-press on highlighted passage should preselect full highlight start", 1, preselected?.startWordIdx)
+        assertEquals("Long-press on highlighted passage should preselect full highlight end", 6, preselected?.endWordIdx)
+        assertEquals(202, preselected?.startBlockId)
+        assertEquals(203, preselected?.endBlockId)
 
         // Remove highlight -> triggers undo action, undo restores it!
         vm.removeSelectedHighlight()
@@ -340,6 +430,59 @@ class ReaderViewModelTest {
         runCurrent()
         assertNull(vm.uiState.value.activeSelection)
         assertEquals(1, dao.getAllBookmarks().size)
+    }
+
+    @Test
+    fun crossVerseDragPreservesWordPrecisionSupportsHandleCrossingAndClearsStaleHighlightId() = runTest(mainRule.dispatcher) {
+        val (vm, _, _) = createEnv()
+        runCurrent()
+
+        vm.jumpToPassage(19, 1, 1, pushBackStack = false)
+        runCurrent()
+        val psa = vm.uiState.value.bookContent!!
+        val q1 = psa.blocks.first { it.id == 202 } // "The LORD is my shepherd;" (v1 words 0..4)
+        val q2 = psa.blocks.first { it.id == 203 } // "I shall not want." (v1 words 5..8)
+        val v2 = psa.blocks.first { it.id == 204 } // v2 ("He makes me lie down...")
+
+        // 1. Cross-verse drag from v1 word 1 ("LORD") to v2 word 1 ("makes") preserves exact start/end word indices
+        vm.startWordSelection(q1, rawCharOffset = 5)
+        vm.updateCrossBlockDragSelection(q1, 5, v2, 3)
+        runCurrent()
+        val crossSel = vm.uiState.value.activeSelection!!
+        assertEquals(1, crossSel.startVerse)
+        assertEquals(1, crossSel.startWordIdx)
+        assertEquals(2, crossSel.endVerse)
+        assertEquals(1, crossSel.endWordIdx)
+        assertTrue(crossSel.exactQuote.startsWith("LORD"))
+        assertFalse("Must not snap back to word 0 of v1", crossSel.exactQuote.startsWith("The"))
+
+        // 2. Dragging start handle PAST end handle smoothly inverts endpoints instead of clamping
+        vm.clearSelection()
+        vm.startWordSelection(q1, rawCharOffset = 5) // "LORD" (v1, word 1)
+        vm.beginSelectionHandleDrag(isStartHandle = true)
+        vm.updateSelectionHandleDrag(q2, targetRawChar = 3) // "shall" (v1, word 6)
+        vm.endSelectionHandleDrag()
+        runCurrent()
+        val inverted = vm.uiState.value.activeSelection!!
+        assertEquals(1, inverted.startVerse)
+        assertEquals(1, inverted.startWordIdx)
+        assertEquals(6, inverted.endWordIdx)
+
+        // 3. Apply highlight on words 1..6, then drag end handle back to word 0 -> non-overlapping selection clears existingHighlightId
+        vm.applyHighlight("OCHRE", "WASH")
+        runCurrent()
+        assertNotNull(vm.uiState.value.activeSelection?.existingHighlightId)
+        vm.beginSelectionHandleDrag(isStartHandle = true)
+        vm.updateSelectionHandleDrag(q1, targetRawChar = 0) // word 0 ("The")
+        vm.endSelectionHandleDrag()
+        vm.beginSelectionHandleDrag(isStartHandle = false)
+        vm.updateSelectionHandleDrag(q1, targetRawChar = 0) // narrow to only word 0 ("The")
+        vm.endSelectionHandleDrag()
+        runCurrent()
+        val movedOff = vm.uiState.value.activeSelection!!
+        assertEquals(0, movedOff.startWordIdx)
+        assertEquals(0, movedOff.endWordIdx)
+        assertNull("Moving completely off an existing highlight must not retain its highlight ID", movedOff.existingHighlightId)
     }
 
     @Test
@@ -441,8 +584,8 @@ class ReaderViewModelTest {
         // Slider previews clamp & step cleanly without writing DataStore
         vm.previewLineHeight(5.0f)
         assertEquals(2.25f, vm.uiState.value.settings.lineHeightMultiplier, 0.001f)
-        vm.previewMarginScale(0.05f)
-        assertEquals(0.25f, vm.uiState.value.settings.marginScale, 0.001f)
+        vm.previewMarginScale(-0.10f)
+        assertEquals(0.0f, vm.uiState.value.settings.marginScale, 0.001f)
         vm.previewBrightnessOverride(0.6f)
         assertEquals(0.6f, vm.uiState.value.settings.brightnessOverride, 0.001f)
     }

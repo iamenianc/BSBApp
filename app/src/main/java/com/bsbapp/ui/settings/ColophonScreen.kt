@@ -74,6 +74,9 @@ fun ColophonScreen(
         listOf(
             "Literata (TypeTogether)" to "licenses/LITERATA_OFL.txt",
             "EB Garamond (Georg Duffner & Octavio Pardo)" to "licenses/EB_GARAMOND_OFL.txt",
+            "Source Serif 4 (Adobe · Frank Grießhammer)" to "licenses/SOURCE_SERIF_4_OFL.txt",
+            "Spectral (Production Type)" to "licenses/SPECTRAL_OFL.txt",
+            "Alegreya (Huerta Tipográfica)" to "licenses/ALEGREYA_OFL.txt",
             "Atkinson Hyperlegible Next (Braille Institute)" to "licenses/ATKINSON_HYPERLEGIBLE_NEXT_OFL.txt",
             "Frank Ruhl Libre (Yanek Iontef)" to "licenses/FRANK_RUHL_LIBRE_OFL.txt",
         )
@@ -128,7 +131,7 @@ fun ColophonScreen(
             )
 
             BasicText(
-                text = "An offline-first book-craft Bible reader set in Literata, EB Garamond, Atkinson Hyperlegible Next, and Frank Ruhl Libre. Zero network permissions, zero telemetry, zero accounts.",
+                text = "An offline-first book-craft Bible reader set in Literata, EB Garamond, Source Serif 4, Spectral, Alegreya, Atkinson Hyperlegible Next, and Frank Ruhl Libre. Zero network permissions, zero telemetry, zero accounts.",
                 style = TextStyle(
                     fontFamily = fontFamily,
                     fontSize = 14.5.sp,

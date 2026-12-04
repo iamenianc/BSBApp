@@ -19,16 +19,21 @@ private val Context.readerDataStore: DataStore<Preferences> by preferencesDataSt
 enum class ReadingTheme(val label: String, val shortLabel: String, val isDark: Boolean) {
     WARM_CREAM("Archival Cream", "Cream", false),
     MUTED_STONE("Muted Stone", "Stone", false),
+    SAGE_GREEN("Sage Green", "Sage", false),
     SOFT_CHARCOAL("Soft Charcoal", "Charcoal", true),
+    DARK_BLUE("Dark Blue", "Navy", true),
     AMOLED_DARK("AMOLED Night", "AMOLED", true),
     HIGH_CONTRAST_LIGHT("High-Contrast Paper", "HC Paper", false),
     HIGH_CONTRAST_DARK("High-Contrast Night", "HC Night", true),
 }
 
-enum class FontChoice(val label: String, val subtitle: String) {
-    LITERATA("Literata", "Book serif with optical sizing"),
-    EB_GARAMOND("EB Garamond", "Classical Renaissance serif"),
-    ATKINSON_HYPERLEGIBLE("Atkinson Hyperlegible", "High-legibility humanist sans"),
+enum class FontChoice(val label: String, val subtitle: String, val shortLabel: String) {
+    LITERATA("Literata", "Book serif with optical sizing", "Literata"),
+    EB_GARAMOND("EB Garamond", "Classical Renaissance serif", "Garamond"),
+    SOURCE_SERIF_4("Source Serif 4", "Transitional serif with optical sizing", "Source Serif"),
+    SPECTRAL("Spectral", "Refined French editorial serif", "Spectral"),
+    ALEGREYA("Alegreya", "Calligraphic literary serif", "Alegreya"),
+    ATKINSON_HYPERLEGIBLE("Atkinson Hyperlegible", "High-legibility humanist sans", "Atkinson"),
 }
 
 enum class ReadingMode(val label: String) {
@@ -67,9 +72,14 @@ object ReaderBounds {
     const val MAX_LINE_HEIGHT = 2.25f
     const val LINE_HEIGHT_STEP = 0.05f
 
-    const val MIN_MARGIN_SCALE = 0.25f
+    const val MIN_MARGIN_SCALE = 0.0f
     const val MAX_MARGIN_SCALE = 2.25f
     const val MARGIN_SCALE_STEP = 0.05f
+
+    const val MIN_LANDSCAPE_WIDTH_FRACTION = 0.55f
+    const val MAX_LANDSCAPE_WIDTH_FRACTION = 1.00f
+    const val LANDSCAPE_WIDTH_STEP = 0.05f
+    const val DEFAULT_LANDSCAPE_WIDTH_FRACTION = 0.85f
 }
 
 @Serializable
@@ -95,6 +105,7 @@ data class ReaderSettingsSnapshot(
     val fontSizeSp: Float = 17.5f,
     val lineHeightMultiplier: Float = 1.58f,
     val marginScale: Float = 1.0f,
+    val landscapeWidthFraction: Float = ReaderBounds.DEFAULT_LANDSCAPE_WIDTH_FRACTION,
     val readingMode: String = ReadingMode.SCROLL.name,
     val redLetterEnabled: Boolean = true,
     val justifyText: Boolean = true,
@@ -124,6 +135,7 @@ data class ReaderSettings(
     val fontSizeSp: Float = 17.5f,
     val lineHeightMultiplier: Float = 1.58f,
     val marginScale: Float = 1.0f,
+    val landscapeWidthFraction: Float = ReaderBounds.DEFAULT_LANDSCAPE_WIDTH_FRACTION,
     val readingMode: ReadingMode = ReadingMode.SCROLL,
     val redLetterEnabled: Boolean = true,
     val justifyText: Boolean = true,
@@ -152,6 +164,7 @@ data class ReaderSettings(
         fontSizeSp = fontSizeSp,
         lineHeightMultiplier = lineHeightMultiplier,
         marginScale = marginScale,
+        landscapeWidthFraction = landscapeWidthFraction,
         readingMode = readingMode.name,
         redLetterEnabled = redLetterEnabled,
         justifyText = justifyText,
@@ -184,6 +197,7 @@ interface ReaderPreferencesStore {
     suspend fun updateFontSize(sizeSp: Float)
     suspend fun updateLineHeight(multiplier: Float)
     suspend fun updateMarginScale(scale: Float)
+    suspend fun updateLandscapeWidthFraction(fraction: Float)
     suspend fun updateReadingMode(mode: ReadingMode)
     suspend fun updateRedLetter(enabled: Boolean)
     suspend fun updateJustifyText(enabled: Boolean)
@@ -215,6 +229,7 @@ class ReaderPreferencesRepository(private val context: Context) : ReaderPreferen
         val FONT_SIZE_SP = floatPreferencesKey("font_size_sp")
         val LINE_HEIGHT = floatPreferencesKey("line_height_multiplier")
         val MARGIN_SCALE = floatPreferencesKey("margin_scale")
+        val LANDSCAPE_WIDTH_FRACTION = floatPreferencesKey("landscape_width_fraction")
         val READING_MODE = stringPreferencesKey("reading_mode")
         val RED_LETTER = booleanPreferencesKey("red_letter_enabled")
         val JUSTIFY_TEXT = booleanPreferencesKey("justify_text")
@@ -260,6 +275,10 @@ class ReaderPreferencesRepository(private val context: Context) : ReaderPreferen
             marginScale = (prefs[Keys.MARGIN_SCALE] ?: 1.0f).coerceIn(
                 ReaderBounds.MIN_MARGIN_SCALE,
                 ReaderBounds.MAX_MARGIN_SCALE,
+            ),
+            landscapeWidthFraction = (prefs[Keys.LANDSCAPE_WIDTH_FRACTION] ?: ReaderBounds.DEFAULT_LANDSCAPE_WIDTH_FRACTION).coerceIn(
+                ReaderBounds.MIN_LANDSCAPE_WIDTH_FRACTION,
+                ReaderBounds.MAX_LANDSCAPE_WIDTH_FRACTION,
             ),
             readingMode = enumOrDefault(prefs[Keys.READING_MODE], ReadingMode.SCROLL),
             redLetterEnabled = prefs[Keys.RED_LETTER] ?: true,
@@ -310,6 +329,10 @@ class ReaderPreferencesRepository(private val context: Context) : ReaderPreferen
             it[Keys.MARGIN_SCALE] = snapshot.marginScale.coerceIn(
                 ReaderBounds.MIN_MARGIN_SCALE,
                 ReaderBounds.MAX_MARGIN_SCALE,
+            )
+            it[Keys.LANDSCAPE_WIDTH_FRACTION] = snapshot.landscapeWidthFraction.coerceIn(
+                ReaderBounds.MIN_LANDSCAPE_WIDTH_FRACTION,
+                ReaderBounds.MAX_LANDSCAPE_WIDTH_FRACTION,
             )
             it[Keys.READING_MODE] = enumOrDefault(snapshot.readingMode, ReadingMode.SCROLL).name
             it[Keys.RED_LETTER] = snapshot.redLetterEnabled
@@ -375,6 +398,15 @@ class ReaderPreferencesRepository(private val context: Context) : ReaderPreferen
     override suspend fun updateMarginScale(scale: Float) {
         context.readerDataStore.edit {
             it[Keys.MARGIN_SCALE] = scale.coerceIn(ReaderBounds.MIN_MARGIN_SCALE, ReaderBounds.MAX_MARGIN_SCALE)
+        }
+    }
+
+    override suspend fun updateLandscapeWidthFraction(fraction: Float) {
+        context.readerDataStore.edit {
+            it[Keys.LANDSCAPE_WIDTH_FRACTION] = fraction.coerceIn(
+                ReaderBounds.MIN_LANDSCAPE_WIDTH_FRACTION,
+                ReaderBounds.MAX_LANDSCAPE_WIDTH_FRACTION,
+            )
         }
     }
 

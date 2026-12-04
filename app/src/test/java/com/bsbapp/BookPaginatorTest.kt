@@ -28,7 +28,6 @@ class BookPaginatorTest {
         baselineStepDp = (19f * 1.58f).dp,
         isLargePrintMode = false,
         allowJustification = true,
-        allowDropNumerals = true,
         allowTwoPageSpread = false,
         maxMeasureDp = 520.dp,
     )

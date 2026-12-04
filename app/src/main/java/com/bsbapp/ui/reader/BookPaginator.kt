@@ -1,24 +1,13 @@
 package com.bsbapp.ui.reader
 
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.style.Hyphens
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextIndent
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
-import com.bsbapp.data.prefs.ChapterNumeralStyle
-import com.bsbapp.data.prefs.FontChoice
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.repository.BookContent
 import com.bsbapp.data.user.NoteEntity
@@ -28,296 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlin.math.floor
-
-data class PageSlice(
-    val block: BlockEntity,
-    val charStart: Int = 0,
-    val charEnd: Int = block.text.length,
-    val isContinuationSlice: Boolean = false,
-    val precedingBlock: BlockEntity? = null,
-) {
-    val sliceKey: String get() = "${block.id}_${charStart}_${charEnd}"
-}
-
-data class BookPage(
-    val pageIndex: Int,
-    val slices: List<PageSlice>,
-    val startChapter: Int,
-    val startVerse: Int,
-    val endChapter: Int,
-    val endVerse: Int,
-    val showBookHeader: Boolean,
-) {
-    /** Convenience accessor returning distinct blocks on this page. */
-    val blocks: List<BlockEntity> get() = slices.map { it.block }
-
-    /** Concise non-redundant verse span string (e.g. "1:1–9" or "1:18–2:3"). */
-    fun formatVerseRange(): String = when {
-        startChapter != endChapter -> "$startChapter:$startVerse–$endChapter:$endVerse"
-        endVerse > startVerse -> "$startChapter:$startVerse–$endVerse"
-        else -> "$startChapter:$startVerse"
-    }
-}
-
-data class PaginatedBookResult(
-    val pages: List<BookPage>,
-    val anchoredPageIndex: Int,
-    val isFullBookComplete: Boolean,
-)
-
-/**
- * Calibrated typography metrics used for fallback measurement and unit tests.
- */
-data class CalibratedPageMetrics(
-    val avgCharWidthDp: Float,
-    val lineHeightDp: Float,
-    val bookHeaderHeightDp: Float,
-)
-
-/**
- * Exact measured line layout of a block (or slice) for zero-clipping pagination.
- */
-data class MeasuredBlockLayout(
-    val lineCount: Int,
-    val totalHeightDp: Float,
-    /** Raw block.text exclusive end character offset for each visual line. */
-    val lineEndOffsets: IntArray,
-    /** Bottom Y coordinate in dp for each visual line (relative to top of block text). */
-    val lineBottomsDp: FloatArray,
-)
-
-/**
- * Measurement abstraction allowing real Compose TextMeasurer on Android and deterministic
- * pure-Kotlin estimation in JVM unit tests.
- */
-interface PageBlockMeasurer {
-    fun measureBookHeaderHeightDp(
-        book: BookEntity,
-        settings: ReaderSettings,
-        metrics: ReaderTypographyMetrics,
-        columnWidthDp: Float,
-    ): Float
-
-    fun measureBlockLines(
-        block: BlockEntity,
-        annotatedText: AnnotatedString,
-        renderedToRawOffset: IntArray,
-        sliceStart: Int,
-        style: TextStyle,
-        columnWidthDp: Float,
-        dropNumeralWrapLines: Int = 0,
-        dropNumeralLine1IndentDp: Float = 0f,
-        dropNumeralRestIndentDp: Float = 0f,
-    ): MeasuredBlockLayout
-}
-
-/**
- * Production Android measurer backed by Compose's real Skia/Android TextMeasurer.
- * Produces exact line counts, exact word-boundary `getLineEnd(line)` offsets, and exact dp heights.
- */
-class ComposeTextMeasurerPageMeasurer(
-    private val textMeasurer: TextMeasurer,
-    private val density: Density,
-) : PageBlockMeasurer {
-
-    override fun measureBookHeaderHeightDp(
-        book: BookEntity,
-        settings: ReaderSettings,
-        metrics: ReaderTypographyMetrics,
-        columnWidthDp: Float,
-    ): Float {
-        val resolved = resolveBookTitleHeader(book)
-        val scale = (settings.fontSizeSp / 17.5f).coerceIn(0.82f, 1.55f)
-        val displayFont = BsbFonts.forChoice(settings.fontChoice, opticalSizeSp = 42f)
-        val microFont = BsbFonts.forChoice(settings.fontChoice, opticalSizeSp = 10f)
-        val titleWidthPx = with(density) { (columnWidthDp - 40f).coerceAtLeast(120f).dp.roundToPx() }
-
-        val titleProbe = textMeasurer.measure(
-            text = resolved.mainTitle,
-            style = TextStyle(
-                fontFamily = displayFont,
-                fontSize = (settings.fontSizeSp * 1.55f).sp,
-                letterSpacing = 0.03.em,
-                lineBreak = LineBreak.Heading,
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
-            ),
-            constraints = Constraints(maxWidth = titleWidthPx),
-        )
-        val titleHeightDp = with(density) { titleProbe.size.height.toDp().value }
-
-        val eyebrowHeightDp = if (!resolved.eyebrow.isNullOrEmpty()) {
-            val ebProbe = textMeasurer.measure(
-                text = resolved.eyebrow.uppercase(),
-                style = TextStyle(
-                    fontFamily = microFont,
-                    fontSize = (10.5f * scale).coerceIn(9.5f, 15f).sp,
-                    letterSpacing = 0.22.em,
-                    lineBreak = LineBreak.Heading,
-                ),
-                constraints = Constraints(maxWidth = titleWidthPx),
-            )
-            with(density) { ebProbe.size.height.toDp().value } + (6f * scale)
-        } else {
-            0f
-        }
-
-        val rawH = (22f * scale) + (18f * scale) + eyebrowHeightDp + titleHeightDp + (26f * scale)
-        return if (!metrics.isLargePrintMode) {
-            snapToBaselineGridDp(rawH, metrics.baselineStepDp.value)
-        } else {
-            rawH
-        }
-    }
-
-    override fun measureBlockLines(
-        block: BlockEntity,
-        annotatedText: AnnotatedString,
-        renderedToRawOffset: IntArray,
-        sliceStart: Int,
-        style: TextStyle,
-        columnWidthDp: Float,
-        dropNumeralWrapLines: Int,
-        dropNumeralLine1IndentDp: Float,
-        dropNumeralRestIndentDp: Float,
-    ): MeasuredBlockLayout {
-        if (annotatedText.isEmpty()) {
-            return MeasuredBlockLayout(
-                lineCount = 0,
-                totalHeightDp = 0f,
-                lineEndOffsets = intArrayOf(sliceStart),
-                lineBottomsDp = floatArrayOf(0f),
-            )
-        }
-        val widthPx = with(density) { columnWidthDp.coerceAtLeast(80f).dp.roundToPx() }
-
-        fun renderedToRaw(renderedIdx: Int): Int {
-            if (renderedToRawOffset.isEmpty()) return sliceStart
-            return renderedToRawOffset[renderedIdx.coerceIn(0, renderedToRawOffset.lastIndex)]
-        }
-
-        if (dropNumeralWrapLines > 0 && dropNumeralRestIndentDp > 0f) {
-            val l1Sp = with(density) { dropNumeralLine1IndentDp.dp.toSp() }
-            val restSp = with(density) { dropNumeralRestIndentDp.dp.toSp() }
-            val topStyle = style.copy(textIndent = TextIndent(firstLine = l1Sp, restLine = restSp))
-            val topResult = textMeasurer.measure(
-                text = annotatedText,
-                style = topStyle,
-                constraints = Constraints(maxWidth = widthPx),
-            )
-            if (topResult.lineCount <= dropNumeralWrapLines) {
-                val n = topResult.lineCount
-                val ends = IntArray(n) { l -> renderedToRaw(topResult.getLineEnd(l, visibleEnd = false)) }
-                val bottoms = FloatArray(n) { l -> with(density) { topResult.getLineBottom(l).toDp().value } }
-                val rawH = with(density) { topResult.size.height.toDp().value }
-                val minWrapH = if (n in 1 until dropNumeralWrapLines) {
-                    (rawH / n.toFloat()) * dropNumeralWrapLines
-                } else {
-                    rawH
-                }
-                return MeasuredBlockLayout(n, maxOf(rawH, minWrapH), ends, bottoms)
-            }
-            var tailStart = topResult.getLineEnd(dropNumeralWrapLines - 1, visibleEnd = false)
-                .coerceIn(0, annotatedText.length)
-            while (tailStart < annotatedText.length && annotatedText[tailStart] == ' ') tailStart++
-            val topHeightDp = with(density) { topResult.getLineBottom(dropNumeralWrapLines - 1).toDp().value }
-
-            val tailText = annotatedText.subSequence(tailStart, annotatedText.length)
-            val tailResult = textMeasurer.measure(
-                text = tailText,
-                style = style.copy(textIndent = TextIndent.None),
-                constraints = Constraints(maxWidth = widthPx),
-            )
-            val totalLines = dropNumeralWrapLines + tailResult.lineCount
-            val ends = IntArray(totalLines)
-            val bottoms = FloatArray(totalLines)
-            for (l in 0 until dropNumeralWrapLines) {
-                ends[l] = renderedToRaw(topResult.getLineEnd(l, visibleEnd = false))
-                bottoms[l] = with(density) { topResult.getLineBottom(l).toDp().value }
-            }
-            for (l in 0 until tailResult.lineCount) {
-                val renderedEnd = (tailStart + tailResult.getLineEnd(l, visibleEnd = false))
-                    .coerceIn(0, annotatedText.length)
-                ends[dropNumeralWrapLines + l] = renderedToRaw(renderedEnd)
-                bottoms[dropNumeralWrapLines + l] = topHeightDp + with(density) { tailResult.getLineBottom(l).toDp().value }
-            }
-            val totalH = topHeightDp + with(density) { tailResult.size.height.toDp().value }
-            return MeasuredBlockLayout(totalLines, totalH, ends, bottoms)
-        }
-
-        val result = textMeasurer.measure(
-            text = annotatedText,
-            style = style,
-            constraints = Constraints(maxWidth = widthPx),
-        )
-        val n = result.lineCount
-        val ends = IntArray(n) { l -> renderedToRaw(result.getLineEnd(l, visibleEnd = false)) }
-        val bottoms = FloatArray(n) { l -> with(density) { result.getLineBottom(l).toDp().value } }
-        val totalH = with(density) { result.size.height.toDp().value }
-        return MeasuredBlockLayout(n, totalH, ends, bottoms)
-    }
-}
-
-/**
- * Deterministic pure-Kotlin proportional measurer for JVM unit tests and fallback paths.
- */
-class FallbackPageMeasurer(
-    private val calibrated: CalibratedPageMetrics,
-) : PageBlockMeasurer {
-
-    override fun measureBookHeaderHeightDp(
-        book: BookEntity,
-        settings: ReaderSettings,
-        metrics: ReaderTypographyMetrics,
-        columnWidthDp: Float,
-    ): Float {
-        val raw = BookPaginator.estimateBookHeaderHeightDp(book, settings)
-        return if (!metrics.isLargePrintMode) {
-            snapToBaselineGridDp(raw, metrics.baselineStepDp.value)
-        } else {
-            raw
-        }
-    }
-
-    override fun measureBlockLines(
-        block: BlockEntity,
-        annotatedText: AnnotatedString,
-        renderedToRawOffset: IntArray,
-        sliceStart: Int,
-        style: TextStyle,
-        columnWidthDp: Float,
-        dropNumeralWrapLines: Int,
-        dropNumeralLine1IndentDp: Float,
-        dropNumeralRestIndentDp: Float,
-    ): MeasuredBlockLayout {
-        val rawEnd = block.text.length
-        if (sliceStart >= rawEnd) {
-            return MeasuredBlockLayout(0, 0f, intArrayOf(sliceStart), floatArrayOf(0f))
-        }
-        val styleScale = when (block.style) {
-            "d" -> 0.90f
-            "qr" -> 0.92f
-            "pc" -> 0.94f
-            else -> 1.0f
-        }
-        val cpl = (columnWidthDp / (calibrated.avgCharWidthDp * styleScale)).coerceAtLeast(10f)
-        val firstLineBonus = when {
-            dropNumeralWrapLines > 0 -> (dropNumeralRestIndentDp / calibrated.avgCharWidthDp.coerceAtLeast(1f)).coerceAtLeast(3f)
-            style.textIndent != null && style.textIndent != TextIndent.None -> 2.5f
-            else -> 0f
-        }
-        val ends = BookPaginator.computeWrappedLineEnds(block.text, sliceStart, rawEnd, cpl, firstLineBonus)
-        val lineH = calibrated.lineHeightDp
-        val bottoms = FloatArray(ends.size) { i -> (i + 1) * lineH }
-        val effectiveLines = if (dropNumeralWrapLines > 0) maxOf(ends.size, dropNumeralWrapLines) else ends.size
-        return MeasuredBlockLayout(
-            lineCount = ends.size,
-            totalHeightDp = effectiveLines * lineH,
-            lineEndOffsets = ends,
-            lineBottomsDp = bottoms,
-        )
-    }
-}
 
 /**
  * Exact TextMeasurer-Backed Mid-Paragraph Slicing Pagination Engine:
@@ -331,31 +30,59 @@ class FallbackPageMeasurer(
  */
 object BookPaginator {
 
-    private val PROSE_STYLES = setOf("p", "pmo", "nb")
-    private val HEADING_STYLES = setOf("s1", "s2", "ms", "mr", "qa")
-    private val SLICABLE_STYLES = setOf("p", "pmo", "nb", "pi", "li1", "li2")
-    private val POETRY_OR_LIST_STYLES = setOf("q1", "q2", "qr", "li1", "li2")
-    private val NON_OPENING_STYLES = setOf("b", "ms", "mr", "qa", "d")
-
     private const val PROBE_SAMPLE = "In the beginning God created the heavens and the earth. Now the earth was formless and void."
 
-    private fun visibleBlocks(content: BookContent, settings: ReaderSettings): List<BlockEntity> =
-        content.blocks.filter { b ->
-            when {
-                b.isParallelRef == 1 -> false
-                b.isHeading == 1 && !settings.showSectionHeadings -> false
-                else -> true
-            }
-        }
+    private data class PaginationContext(
+        val content: BookContent,
+        val visible: List<BlockEntity>,
+        val settings: ReaderSettings,
+        val metrics: ReaderTypographyMetrics,
+        val calibrated: CalibratedPageMetrics,
+        val expandedNoteIds: Set<Long>,
+        val columnWidthDp: Float,
+        val pageBudget: Float,
+        val gridDp: Float,
+        val leftGutterDp: Float,
+        val gutterDp: Float,
+        val isPsalmBook: Boolean,
+        val firstByChapter: Map<Int, Int>,
+        val psalmHeadingByChapter: Map<Int, Int>,
+        val notesByChapter: Map<Int, List<NoteEntity>>,
+        val measurer: PageBlockMeasurer,
+    )
 
-    private fun firstContentBlockIdsByChapter(visible: List<BlockEntity>): Map<Int, Int> {
-        val map = HashMap<Int, Int>()
-        for (b in visible) {
-            if (b.isHeading == 0 && b.isParallelRef == 0 && b.style !in NON_OPENING_STYLES && b.text.isNotBlank()) {
-                map.putIfAbsent(b.chapterNumber, b.id)
-            }
-        }
-        return map
+    private fun buildContext(
+        content: BookContent,
+        settings: ReaderSettings,
+        metrics: ReaderTypographyMetrics,
+        calibrated: CalibratedPageMetrics,
+        bookNotes: List<NoteEntity>,
+        expandedNoteIds: Set<Long>,
+        columnWidthDp: Float,
+        pageHeightDp: Float,
+        narrowPortrait: Boolean,
+        measurer: PageBlockMeasurer?,
+        leftGutterScale: Float,
+    ): PaginationContext {
+        val visible = filterVisibleBlocks(content.blocks, settings.showSectionHeadings)
+        return PaginationContext(
+            content = content,
+            visible = visible,
+            settings = settings,
+            metrics = metrics,
+            calibrated = calibrated,
+            expandedNoteIds = expandedNoteIds,
+            columnWidthDp = columnWidthDp,
+            pageBudget = (pageHeightDp - 4f).coerceAtLeast(160f),
+            gridDp = metrics.baselineStepDp.value,
+            leftGutterDp = computeGutterWidthsDp(narrowPortrait, leftGutterScale).leftDp,
+            gutterDp = computeGutterWidthsDp(narrowPortrait, leftGutterScale).totalDp,
+            isPsalmBook = isPoetryChapterHeadingBook(content.book.code),
+            firstByChapter = firstContentBlockIdsByChapter(visible),
+            psalmHeadingByChapter = psalmHeadingBlockIdsByChapter(content.book, visible),
+            notesByChapter = bookNotes.groupBy { it.chapterNumber },
+            measurer = measurer ?: FallbackPageMeasurer(calibrated),
+        )
     }
 
     /**
@@ -428,206 +155,33 @@ object BookPaginator {
         )
     }
 
-    private fun extraIndentDp(style: String, fontSizeSp: Float, hasLeadWrap: Boolean): Float {
-        if (hasLeadWrap) return 0f
-        return when (style) {
-            "q1", "q2" -> fontSizeSp * 0.45f
-            "pmo", "pi" -> fontSizeSp * 0.72f
-            "li1" -> fontSizeSp * 0.55f
-            "li2" -> fontSizeSp * 1.00f
-            else -> 0f
-        }
-    }
-
-    /**
-     * Simulates exact greedy word-wrapped lines for [text] from [startChar] to [endChar],
-     * returning the end character index (exclusive) of each visual line.
-     */
     internal fun computeWrappedLineEnds(
         text: String,
         startChar: Int,
         endChar: Int,
         charsPerLine: Float,
         firstLineBonusChars: Float = 0f,
-    ): IntArray {
-        if (startChar >= endChar) return intArrayOf(endChar)
-        val maxCols = floor(charsPerLine.coerceAtLeast(10f)).toInt().coerceAtLeast(10)
-        val ends = ArrayList<Int>(8)
-        var pos = startChar
-        var isFirstLine = true
-
-        while (pos < endChar) {
-            val nl = text.indexOf('\n', pos).takeIf { it in pos until endChar }
-            val segLimit = nl ?: endChar
-            val lineCap = (maxCols - if (isFirstLine) firstLineBonusChars.toInt() else 0).coerceAtLeast(8)
-
-            if (segLimit - pos <= lineCap) {
-                ends.add(segLimit)
-                pos = if (nl != null) nl + 1 else segLimit
-                isFirstLine = false
-                continue
-            }
-
-            val targetEnd = (pos + lineCap).coerceAtMost(segLimit)
-            var breakAt = text.lastIndexOf(' ', startIndex = targetEnd)
-            if (breakAt <= pos) {
-                breakAt = targetEnd
-            }
-            ends.add(breakAt)
-            pos = breakAt
-            while (pos < segLimit && text[pos] == ' ') pos++
-            isFirstLine = false
-        }
-        if (ends.isEmpty()) ends.add(endChar)
-        return ends.toIntArray()
-    }
-
-    private fun buildTextStyleForBlock(
-        block: BlockEntity,
-        prevBlock: BlockEntity?,
-        isFirstOfChapter: Boolean,
-        isContinuationSlice: Boolean,
-        hasLeadWrap: Boolean,
-        settings: ReaderSettings,
-        metrics: ReaderTypographyMetrics,
-    ): TextStyle {
-        val fontFamily = BsbFonts.forChoice(settings.fontChoice, opticalSizeSp = settings.fontSizeSp)
-        val bodyFeatures = BsbFonts.bodyFeatureSettings(settings.fontChoice)
-        val lineHeight = metrics.lineHeightSp.sp
-        val baseLineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
-        val basePlatformStyle = PlatformTextStyle(includeFontPadding = false)
-        val fs = settings.fontSizeSp
-
-        val prevIsSubhead = prevBlock != null && (
-            prevBlock.style in setOf("s1", "s2", "ms", "mr", "d", "qa", "b") || prevBlock.isHeading == 1
-            )
-        val prevWasProse = !isContinuationSlice &&
-            prevBlock != null &&
-            !prevIsSubhead &&
-            prevBlock.chapterNumber == block.chapterNumber &&
-            prevBlock.style in PROSE_STYLES
-        val shouldFirstLineIndent = !isContinuationSlice &&
-            block.style == "p" &&
-            prevWasProse &&
-            !hasLeadWrap &&
-            !isFirstOfChapter &&
-            block.continuesFromPrevChapter == 0
-
-        val balancedLineBreak = LineBreak(
-            strategy = LineBreak.Strategy.Balanced,
-            strictness = LineBreak.Strictness.Normal,
-            wordBreak = LineBreak.WordBreak.Default,
-        )
-        return when (block.style) {
-            "q1" -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = fs.sp,
-                lineHeight = lineHeight,
-                lineBreak = balancedLineBreak,
-                textIndent = TextIndent(firstLine = 0.sp, restLine = (fs * 0.90f).sp),
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-                fontFeatureSettings = bodyFeatures,
-            )
-            "q2" -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = fs.sp,
-                lineHeight = lineHeight,
-                lineBreak = balancedLineBreak,
-                textIndent = TextIndent(firstLine = (fs * 0.90f).sp, restLine = (fs * 1.45f).sp),
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-                fontFeatureSettings = bodyFeatures,
-            )
-            "qr" -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = (fs * 0.92f).sp,
-                fontStyle = FontStyle.Italic,
-                lineHeight = lineHeight,
-                lineBreak = balancedLineBreak,
-                textAlign = TextAlign.End,
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-            )
-            "d" -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = (fs * 0.90f).sp,
-                fontStyle = FontStyle.Italic,
-                lineHeight = lineHeight,
-                lineBreak = balancedLineBreak,
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-            )
-            "pc" -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = (fs * 0.94f).sp,
-                letterSpacing = 0.08.em,
-                lineHeight = lineHeight,
-                lineBreak = balancedLineBreak,
-                textAlign = TextAlign.Center,
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-            )
-            "li1", "li2" -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = fs.sp,
-                lineHeight = lineHeight,
-                lineBreak = LineBreak.Paragraph,
-                textIndent = TextIndent(firstLine = 0.sp, restLine = (fs * 0.85f).sp),
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-                fontFeatureSettings = bodyFeatures,
-            )
-            "pmo", "pi" -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = fs.sp,
-                lineHeight = lineHeight,
-                textAlign = if (metrics.allowJustification) TextAlign.Justify else TextAlign.Start,
-                hyphens = if (metrics.allowJustification) Hyphens.Auto else Hyphens.None,
-                lineBreak = LineBreak.Paragraph,
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-                fontFeatureSettings = bodyFeatures,
-            )
-            else -> TextStyle(
-                fontFamily = fontFamily,
-                fontSize = fs.sp,
-                lineHeight = lineHeight,
-                textAlign = if (metrics.allowJustification) TextAlign.Justify else TextAlign.Start,
-                hyphens = if (metrics.allowJustification) Hyphens.Auto else Hyphens.None,
-                lineBreak = LineBreak.Paragraph,
-                textIndent = if (shouldFirstLineIndent) TextIndent(firstLine = (fs * 1.50f).sp) else TextIndent.None,
-                lineHeightStyle = baseLineHeightStyle,
-                platformStyle = basePlatformStyle,
-                fontFeatureSettings = bodyFeatures,
-            )
-        }
-    }
+    ): IntArray = computeGreedyWrappedLineEnds(text, startChar, endChar, charsPerLine, firstLineBonusChars)
 
     private fun estimateNotesHeightDp(
+        ctx: PaginationContext,
         block: BlockEntity,
-        content: BookContent,
-        notesByChapter: Map<Int, List<NoteEntity>>,
-        expandedNoteIds: Set<Long>,
-        calibrated: CalibratedPageMetrics,
-        columnWidthDp: Float,
-        gutterDp: Float,
     ): Float {
         val sv = block.startVerse ?: return 0f
         val ev = block.endVerse ?: sv
-        val chapterNotes = notesByChapter[block.chapterNumber] ?: return 0f
+        val chapterNotes = ctx.notesByChapter[block.chapterNumber] ?: return 0f
         var total = 0f
-        val noteWidth = (columnWidthDp - gutterDp - 26f).coerceAtLeast(120f)
-        val noteCpl = (noteWidth / (calibrated.avgCharWidthDp * 0.85f)).coerceAtLeast(14f)
-        val noteLineH = calibrated.lineHeightDp * 0.84f
+        val noteWidth = (ctx.columnWidthDp - ctx.gutterDp - 26f).coerceAtLeast(120f)
+        val noteCpl = (noteWidth / (ctx.calibrated.avgCharWidthDp * 0.85f)).coerceAtLeast(14f)
+        val noteLineH = ctx.calibrated.lineHeightDp * 0.84f
 
         for (note in chapterNotes) {
             if (note.startVerse in sv..ev) {
-                val anchorBlockId = content.lastContentBlockIdByVerse[block.chapterNumber to note.startVerse]
+                val anchorBlockId = ctx.content.lastContentBlockIdByVerse[block.chapterNumber to note.startVerse]
                 if (anchorBlockId != null && anchorBlockId != block.id) continue
                 total += 40f
-                if (note.id in expandedNoteIds) {
-                    val lines = computeWrappedLineEnds(note.body, 0, note.body.length, noteCpl).size
+                if (note.id in ctx.expandedNoteIds) {
+                    val lines = computeGreedyWrappedLineEnds(note.body, 0, note.body.length, noteCpl).size
                     total += lines * noteLineH + 16f
                 }
             }
@@ -635,147 +189,98 @@ object BookPaginator {
         return total
     }
 
-    /**
-     * Exact baseline-grid-matching vertical paddings matching [ScriptureParagraphBlock].
-     */
-    private fun blockPaddingDp(
-        block: BlockEntity,
-        prevBlock: BlockEntity?,
-        nextBlock: BlockEntity?,
-        isPsalmBook: Boolean,
-        isFirstOfChapter: Boolean,
-        showPsalmChapterHeading: Boolean,
-        isContinuationSlice: Boolean,
-        gridDp: Float,
-    ): Pair<Float, Float> {
-        if (isContinuationSlice) return 0f to 0f
-        val halfGrid = gridDp * 0.5f
-        val prevIsSubhead = prevBlock != null && (
-            prevBlock.style in setOf("s1", "s2", "ms", "mr", "d", "qa", "b") || prevBlock.isHeading == 1
-            )
-        val prevWasProse = prevBlock != null &&
-            !prevIsSubhead &&
-            prevBlock.chapterNumber == block.chapterNumber &&
-            prevBlock.style in PROSE_STYLES
-        val isPoetryOrList = block.style in POETRY_OR_LIST_STYLES
-        val prevWasPoetryOrList = prevBlock?.style in POETRY_OR_LIST_STYLES
-        val nextIsPoetryOrList = nextBlock?.style in POETRY_OR_LIST_STYLES
-
-        val top = when {
-            showPsalmChapterHeading -> 0f
-            !isPsalmBook && isFirstOfChapter && block.chapterNumber > 1 && block.continuesFromPrevChapter == 0 -> gridDp
-            block.style == "d" -> halfGrid
-            block.style == "pc" -> halfGrid
-            isPoetryOrList && prevWasProse -> halfGrid
-            block.style == "p" && prevWasPoetryOrList -> halfGrid
-            else -> 0f
-        }
-        val bottom = when {
-            block.style == "d" -> halfGrid
-            block.style == "pc" -> halfGrid
-            block.style in PROSE_STYLES && nextIsPoetryOrList -> halfGrid
-            isPoetryOrList && nextBlock?.style in PROSE_STYLES -> halfGrid
-            else -> 0f
-        }
-        return top to bottom
-    }
-
     private fun estimateStructuralHeightDp(
+        ctx: PaginationContext,
         block: BlockEntity,
         prevBlock: BlockEntity?,
-        nextBlock: BlockEntity?,
         showPsalmHeading: Boolean,
-        settings: ReaderSettings,
-        metrics: ReaderTypographyMetrics,
-        calibrated: CalibratedPageMetrics,
-        columnWidthDp: Float,
-        gutterDp: Float,
     ): Float? {
-        val grid = metrics.baselineStepDp.value
+        val grid = ctx.gridDp
         val halfGrid = grid * 0.5f
         return when (block.style) {
             "b" -> grid
-            "ms", "mr" -> if (!metrics.isLargePrintMode) grid * 3f else grid * 2.5f
+            "ms", "mr" -> if (!ctx.metrics.isLargePrintMode) grid * 3f else grid * 2.5f
             "qa" -> {
-                val isHebrew = block.text.any { it in '\u0590'..'\u05FF' }
-                val prevWasHebrewQa = prevBlock?.style == "qa" && prevBlock.text.any { it in '\u0590'..'\u05FF' }
-                if (!isHebrew && prevWasHebrewQa) 0f
-                else grid * 2f
+                val isHebrew = containsHebrew(block.text)
+                val prevWasHebrewQa = prevBlock?.style == "qa" && containsHebrew(prevBlock.text)
+                if (!isHebrew && prevWasHebrewQa) 0f else grid * 2f
             }
-            "s1", "s2" -> {
-                val w = (columnWidthDp - gutterDp).coerceAtLeast(120f)
+            "s1", "s2", "s3" -> {
+                val w = (ctx.columnWidthDp - ctx.gutterDp).coerceAtLeast(120f)
                 val scale = if (block.style == "s1") 0.96f else 0.88f
-                val cpl = (w / (calibrated.avgCharWidthDp * scale)).coerceAtLeast(12f)
-                val lines = computeWrappedLineEnds(block.text, 0, block.text.length, cpl).size
-                val topPad = if (showPsalmHeading) 0f else if (block.style == "s1") grid else halfGrid
-                lines * grid + topPad + halfGrid
+                val cpl = (w / (ctx.calibrated.avgCharWidthDp * scale)).coerceAtLeast(12f)
+                val lines = computeGreedyWrappedLineEnds(block.text, 0, block.text.length, cpl).size
+                val (topPad, botPad) = computeEditorialHeadingPaddingDp(block, prevBlock, showPsalmHeading, grid)
+                lines * grid + topPad + botPad
             }
             else -> null
         }
     }
 
     private fun measureSlice(
+        ctx: PaginationContext,
         block: BlockEntity,
         sliceStart: Int,
         prevBlock: BlockEntity?,
         isFirstOfChapter: Boolean,
-        content: BookContent,
-        settings: ReaderSettings,
-        metrics: ReaderTypographyMetrics,
-        measurer: PageBlockMeasurer,
-        columnWidthDp: Float,
-        gutterDp: Float,
     ): MeasuredBlockLayout {
         val isCont = sliceStart > 0
         val markerMode = resolveChapterNumeralMode(
-            bookCode = content.book.code,
-            chapterCount = content.book.chapterCount,
+            bookCode = ctx.content.book.code,
+            chapterCount = ctx.content.book.chapterCount,
             continuesFromPrevChapter = block.continuesFromPrevChapter != 0,
             isFirstContentBlockOfChapter = isFirstOfChapter,
             isContinuationSlice = isCont,
             charSliceStart = sliceStart,
-            chapterNumeralStyle = settings.chapterNumeralStyle,
-            allowDropNumerals = metrics.allowDropNumerals,
+            chapterNumeralStyle = ctx.settings.chapterNumeralStyle,
             blockStyle = block.style,
         )
         val showDropNumeral = markerMode == ChapterMarkerMode.DROP_NUMERAL
-
         val wrapLines = if (showDropNumeral) DROP_NUMERAL_WRAP_LINES else 0
         val dropNumeralWidthDp = if (showDropNumeral) {
             val digits = block.chapterNumber.toString().length
             val widthMult = if (digits >= 2) 2.25f else 1.35f
-            (metrics.effectiveSp * widthMult).coerceIn(22f, columnWidthDp * 0.42f)
+            (ctx.metrics.effectiveSp * widthMult).coerceAtLeast(22f)
         } else 0f
 
-        val usableW = (columnWidthDp - gutterDp - extraIndentDp(block.style, settings.fontSizeSp, showDropNumeral))
-            .coerceAtLeast(100f)
+        val extraIndent = computeBlockExtraStartIndentDp(block.style, ctx.metrics, showDropNumeral)
+        val usableW = (ctx.columnWidthDp - ctx.gutterDp - extraIndent).coerceAtLeast(100f)
 
         val built = ScriptureAnnotatedBuilder.buildBlockText(
             block = block,
-            segments = content.segmentsByBlock[block.id].orEmpty(),
-            segmentCountByVerse = content.segmentCountByVerse,
-            inlineSpans = content.spansByBlock[block.id].orEmpty(),
+            segments = ctx.content.segmentsByBlock[block.id].orEmpty(),
+            segmentCountByVerse = ctx.content.segmentCountByVerse,
+            inlineSpans = ctx.content.spansByBlock[block.id].orEmpty(),
             highlights = emptyList(),
             palette = BsbPalettes.WarmCream,
-            fontChoice = settings.fontChoice,
+            fontChoice = ctx.settings.fontChoice,
             redLetterEnabled = false,
-            showVerseNumbers = settings.showVerseNumbers,
+            showVerseNumbers = ctx.settings.showVerseNumbers,
             activeSelection = null,
             arrivalHighlightVerse = null,
             sliceStart = sliceStart,
             sliceEnd = block.text.length,
-            segmentWordOffset = { content.wordOffsetForSegment(it) },
+            segmentWordOffset = { ctx.content.wordOffsetForSegment(it) },
         )
-        val style = buildTextStyleForBlock(
+        val marginNumeralOverflowDp = if (markerMode == ChapterMarkerMode.MARGIN_NUMERAL) {
+            computeMarginNumeralOverflowDp(
+                chapterNumber = block.chapterNumber,
+                effectiveSp = ctx.metrics.effectiveSp,
+                leftGutterDp = ctx.leftGutterDp,
+                extraStartIndentDp = extraIndent,
+            )
+        } else 0f
+        val style = buildScriptureBlockTextStyle(
             block = block,
             prevBlock = prevBlock,
-            isFirstOfChapter = isFirstOfChapter,
+            isFirstContentBlockOfChapter = isFirstOfChapter,
             isContinuationSlice = isCont,
             hasLeadWrap = showDropNumeral,
-            settings = settings,
-            metrics = metrics,
+            settings = ctx.settings,
+            metrics = ctx.metrics,
+            marginNumeralOverflowDp = marginNumeralOverflowDp,
         )
-        return measurer.measureBlockLines(
+        return ctx.measurer.measureBlockLines(
             block = block,
             annotatedText = built.annotated,
             renderedToRawOffset = built.renderedToRawOffset,
@@ -783,10 +288,20 @@ object BookPaginator {
             style = style,
             columnWidthDp = usableW,
             dropNumeralWrapLines = wrapLines,
-            dropNumeralLine1IndentDp = if (showDropNumeral) dropNumeralWidthDp + metrics.effectiveSp * 0.30f else 0f,
-            dropNumeralRestIndentDp = if (showDropNumeral) dropNumeralWidthDp + metrics.effectiveSp * 0.34f else 0f,
+            dropNumeralLine1IndentDp = if (showDropNumeral) dropNumeralWidthDp + ctx.metrics.effectiveSp * DROP_NUMERAL_LINE1_GAP_FACTOR else 0f,
+            dropNumeralRestIndentDp = if (showDropNumeral) dropNumeralWidthDp + ctx.metrics.effectiveSp * DROP_NUMERAL_REST_GAP_FACTOR else 0f,
         )
     }
+
+    private fun psalmHeadingHeightFor(ctx: PaginationContext, block: BlockEntity, prev: BlockEntity?, showPsalmHeading: Boolean): Float =
+        if (showPsalmHeading) {
+            psalmChapterHeadingHeightDp(
+                isAfterBookDivision = isPsalmHeadingAfterBookOrDivisionHeader(block.chapterNumber, prev),
+                metrics = ctx.metrics,
+            )
+        } else {
+            0f
+        }
 
     /**
      * Step 1 (Synchronous Anchor-First): Lays out the anchored page starting at `(anchorBlockId, anchorCharOffset)`
@@ -807,14 +322,13 @@ object BookPaginator {
         measurer: PageBlockMeasurer? = null,
         leftGutterScale: Float = 1f,
     ): PaginatedBookResult {
-        val visible = visibleBlocks(content, settings)
+        val ctx = buildContext(
+            content, settings, metrics, calibrated, bookNotes, expandedNoteIds,
+            columnWidthDp, pageHeightDp, narrowPortrait, measurer, leftGutterScale,
+        )
+        val visible = ctx.visible
         if (visible.isEmpty()) return PaginatedBookResult(emptyList(), 0, true)
 
-        val activeMeasurer = measurer ?: FallbackPageMeasurer(calibrated)
-        val isPsalmBook = content.book.code == PSALMS_BOOK_CODE
-        val firstByChapter = firstContentBlockIdsByChapter(visible)
-        val psalmHeadingByChapter = psalmHeadingBlockIdsByChapter(content.book, visible)
-        val notesByChapter = bookNotes.groupBy { it.chapterNumber }
         val anchorIdx = visible.indexOfFirst { it.id == anchorBlockId }.takeIf { it >= 0 }
             ?: run {
                 // If anchorBlockId was filtered out (e.g. a hidden s1/s2 heading or r parallel ref),
@@ -827,13 +341,9 @@ object BookPaginator {
                         ?: 0
                 } else 0
             }
-        val gutterDp = (if (narrowPortrait) 20f else 26f) * leftGutterScale.coerceIn(1f, 1.45f) +
-            (if (narrowPortrait) 20f else 24f)
-        val pageBudget = (pageHeightDp - 4f).coerceAtLeast(160f)
-        val gridDp = metrics.baselineStepDp.value
 
         val headerH = if (anchorIdx == 0 && anchorCharOffset == 0) {
-            activeMeasurer.measureBookHeaderHeightDp(content.book, settings, metrics, columnWidthDp)
+            ctx.measurer.measureBookHeaderHeightDp(content.book, settings, metrics, columnWidthDp)
         } else 0f
 
         val slices = ArrayList<PageSlice>()
@@ -844,65 +354,41 @@ object BookPaginator {
             val b = visible[idx]
             val prev = visible.getOrNull(idx - 1)
             val next = visible.getOrNull(idx + 1)
-            val isFirstOfCh = firstByChapter[b.chapterNumber] == b.id
+            val isFirstOfCh = ctx.firstByChapter[b.chapterNumber] == b.id
             val startOff = if (idx == anchorIdx && anchorCharOffset > 0 && anchorCharOffset < b.text.length) {
                 anchorCharOffset
             } else 0
             val isCont = startOff > 0
-            val showPsalmHeading = !isCont && psalmHeadingByChapter[b.chapterNumber] == b.id
-            val psalmH = if (showPsalmHeading) {
-                psalmChapterHeadingHeightDp(
-                    isAfterBookDivision = isPsalmHeadingAfterBookOrDivisionHeader(b.chapterNumber, prev),
-                    metrics = metrics,
-                )
-            } else 0f
+            val showPsalmHeading = !isCont && ctx.psalmHeadingByChapter[b.chapterNumber] == b.id
+            val psalmH = psalmHeadingHeightFor(ctx, b, prev, showPsalmHeading)
 
-            val structH = estimateStructuralHeightDp(
-                block = b,
-                prevBlock = prev,
-                nextBlock = next,
-                showPsalmHeading = showPsalmHeading,
-                settings = settings,
-                metrics = metrics,
-                calibrated = calibrated,
-                columnWidthDp = columnWidthDp,
-                gutterDp = gutterDp,
-            )
+            val structH = estimateStructuralHeightDp(ctx, b, prev, showPsalmHeading)
             if (structH != null) {
                 val totalStructH = structH + psalmH
-                val keepWithNext = if ((b.style in HEADING_STYLES || showPsalmHeading) && totalStructH > 0f) gridDp * 2f else 0f
-                if (slices.isNotEmpty() && used + totalStructH + keepWithNext > pageBudget) break
+                val keepWithNext = if ((b.style in HEADING_BLOCK_STYLES || showPsalmHeading) && totalStructH > 0f) ctx.gridDp * 2f else 0f
+                if (slices.isNotEmpty() && used + totalStructH + keepWithNext > ctx.pageBudget) break
                 slices.add(PageSlice(b, precedingBlock = prev))
                 used += totalStructH
                 idx++
                 continue
             }
 
-            val (topP, botP) = blockPaddingDp(b, prev, next, isPsalmBook, isFirstOfCh, showPsalmHeading, isCont, gridDp)
-            val notesH = estimateNotesHeightDp(b, content, notesByChapter, expandedNoteIds, calibrated, columnWidthDp, gutterDp)
-            val measured = measureSlice(
-                block = b,
-                sliceStart = startOff,
-                prevBlock = prev,
-                isFirstOfChapter = isFirstOfCh,
-                content = content,
-                settings = settings,
-                metrics = metrics,
-                measurer = activeMeasurer,
-                columnWidthDp = columnWidthDp,
-                gutterDp = gutterDp,
+            val (topP, botP) = computeBlockVerticalPaddingDp(
+                b, prev, next, ctx.isPsalmBook, isFirstOfCh, showPsalmHeading, isCont, ctx.gridDp,
             )
+            val notesH = estimateNotesHeightDp(ctx, b)
+            val measured = measureSlice(ctx, b, startOff, prev, isFirstOfCh)
             val fullH = psalmH + measured.totalHeightDp + topP + botP + notesH
             val psalmKeepWithNext = if (showPsalmHeading && slices.isNotEmpty()) {
-                if (b.style == "d") gridDp * 2f else gridDp
+                if (b.style == "d") ctx.gridDp * 2f else ctx.gridDp
             } else 0f
 
-            if (used + fullH + psalmKeepWithNext <= pageBudget) {
+            if (used + fullH + psalmKeepWithNext <= ctx.pageBudget) {
                 slices.add(PageSlice(b, startOff, b.text.length, isCont, precedingBlock = prev))
                 used += fullH
                 idx++
-            } else if (b.style in SLICABLE_STYLES && measured.lineCount >= 4) {
-                val avail = pageBudget - used - topP - psalmH
+            } else if (b.style in SLICABLE_BLOCK_STYLES && measured.lineCount >= 4) {
+                val avail = ctx.pageBudget - used - topP - psalmH
                 val maxFitLines = countFittingLines(measured.lineBottomsDp, avail)
                 val chosenLines = chooseSafeSplitLines(maxFitLines, measured.lineCount, allowSingleOnEmptyPage = slices.isEmpty())
                 if (chosenLines != null && chosenLines in 1 until measured.lineCount) {
@@ -941,7 +427,7 @@ object BookPaginator {
         measurer: PageBlockMeasurer? = null,
         leftGutterScale: Float = 1f,
     ): PaginatedBookResult = withContext(Dispatchers.Default) {
-        val ctx = currentCoroutineContext()
+        val coroutineCtx = currentCoroutineContext()
         paginateFullBookSync(
             content = content,
             settings = settings,
@@ -956,7 +442,7 @@ object BookPaginator {
             anchorCharOffset = anchorCharOffset,
             measurer = measurer,
             leftGutterScale = leftGutterScale,
-            checkActive = { ctx.ensureActive() },
+            checkActive = { coroutineCtx.ensureActive() },
         )
     }
 
@@ -976,22 +462,16 @@ object BookPaginator {
         leftGutterScale: Float = 1f,
         checkActive: () -> Unit = {},
     ): PaginatedBookResult {
-        val visible = visibleBlocks(content, settings)
+        val ctx = buildContext(
+            content, settings, metrics, calibrated, bookNotes, expandedNoteIds,
+            columnWidthDp, pageHeightDp, narrowPortrait, measurer, leftGutterScale,
+        )
+        val visible = ctx.visible
         if (visible.isEmpty()) return PaginatedBookResult(emptyList(), 0, true)
-
-        val activeMeasurer = measurer ?: FallbackPageMeasurer(calibrated)
-        val isPsalmBook = content.book.code == PSALMS_BOOK_CODE
-        val firstByChapter = firstContentBlockIdsByChapter(visible)
-        val psalmHeadingByChapter = psalmHeadingBlockIdsByChapter(content.book, visible)
-        val notesByChapter = bookNotes.groupBy { it.chapterNumber }
-        val gutterDp = (if (narrowPortrait) 20f else 26f) * leftGutterScale.coerceIn(1f, 1.45f) +
-            (if (narrowPortrait) 20f else 24f)
-        val pageBudget = (pageHeightDp - 4f).coerceAtLeast(160f)
-        val gridDp = metrics.baselineStepDp.value
 
         val pages = ArrayList<BookPage>()
         var currentSlices = ArrayList<PageSlice>()
-        var used = activeMeasurer.measureBookHeaderHeightDp(content.book, settings, metrics, columnWidthDp)
+        var used = ctx.measurer.measureBookHeaderHeightDp(content.book, settings, metrics, columnWidthDp)
         var pageStartsBook = true
 
         fun flushPage() {
@@ -1008,31 +488,16 @@ object BookPaginator {
             val b = visible[i]
             val prev = visible.getOrNull(i - 1)
             val next = visible.getOrNull(i + 1)
-            val isFirstOfCh = firstByChapter[b.chapterNumber] == b.id
-            val blockHasPsalmHeading = psalmHeadingByChapter[b.chapterNumber] == b.id
-            val blockPsalmH = if (blockHasPsalmHeading) {
-                psalmChapterHeadingHeightDp(
-                    isAfterBookDivision = isPsalmHeadingAfterBookOrDivisionHeader(b.chapterNumber, prev),
-                    metrics = metrics,
-                )
-            } else 0f
+            val isFirstOfCh = ctx.firstByChapter[b.chapterNumber] == b.id
+            val blockHasPsalmHeading = ctx.psalmHeadingByChapter[b.chapterNumber] == b.id
+            val blockPsalmH = psalmHeadingHeightFor(ctx, b, prev, blockHasPsalmHeading)
 
-            val structH = estimateStructuralHeightDp(
-                block = b,
-                prevBlock = prev,
-                nextBlock = next,
-                showPsalmHeading = blockHasPsalmHeading,
-                settings = settings,
-                metrics = metrics,
-                calibrated = calibrated,
-                columnWidthDp = columnWidthDp,
-                gutterDp = gutterDp,
-            )
+            val structH = estimateStructuralHeightDp(ctx, b, prev, blockHasPsalmHeading)
             if (structH != null) {
                 if (currentSlices.isEmpty() && b.style == "b") continue
                 val totalStructH = structH + blockPsalmH
-                val keepWithNext = if ((b.style in HEADING_STYLES || blockHasPsalmHeading) && totalStructH > 0f) gridDp * 2f else 0f
-                if (currentSlices.isNotEmpty() && used + totalStructH + keepWithNext > pageBudget) {
+                val keepWithNext = if ((b.style in HEADING_BLOCK_STYLES || blockHasPsalmHeading) && totalStructH > 0f) ctx.gridDp * 2f else 0f
+                if (currentSlices.isNotEmpty() && used + totalStructH + keepWithNext > ctx.pageBudget) {
                     flushPage()
                     if (b.style == "b") continue
                 }
@@ -1041,8 +506,8 @@ object BookPaginator {
                 continue
             }
 
-            val notesH = estimateNotesHeightDp(b, content, notesByChapter, expandedNoteIds, calibrated, columnWidthDp, gutterDp)
-            val canSlice = b.style in SLICABLE_STYLES && b.text.length > 60
+            val notesH = estimateNotesHeightDp(ctx, b)
+            val canSlice = b.style in SLICABLE_BLOCK_STYLES && b.text.length > 60
             var sliceOffset = 0
             var guard = 0
 
@@ -1050,32 +515,23 @@ object BookPaginator {
                 val isCont = sliceOffset > 0
                 val showPsalmHeading = !isCont && blockHasPsalmHeading
                 val psalmH = if (showPsalmHeading) blockPsalmH else 0f
-                val (topP, botP) = blockPaddingDp(b, prev, next, isPsalmBook, isFirstOfCh, showPsalmHeading, isCont, gridDp)
-                val measured = measureSlice(
-                    block = b,
-                    sliceStart = sliceOffset,
-                    prevBlock = prev,
-                    isFirstOfChapter = isFirstOfCh,
-                    content = content,
-                    settings = settings,
-                    metrics = metrics,
-                    measurer = activeMeasurer,
-                    columnWidthDp = columnWidthDp,
-                    gutterDp = gutterDp,
+                val (topP, botP) = computeBlockVerticalPaddingDp(
+                    b, prev, next, ctx.isPsalmBook, isFirstOfCh, showPsalmHeading, isCont, ctx.gridDp,
                 )
+                val measured = measureSlice(ctx, b, sliceOffset, prev, isFirstOfCh)
                 val fullNeed = psalmH + measured.totalHeightDp + topP + botP + notesH
                 val psalmKeepWithNext = if (showPsalmHeading && currentSlices.isNotEmpty()) {
-                    if (b.style == "d") gridDp * 2f else gridDp
+                    if (b.style == "d") ctx.gridDp * 2f else ctx.gridDp
                 } else 0f
 
-                if (used + fullNeed + psalmKeepWithNext <= pageBudget) {
+                if (used + fullNeed + psalmKeepWithNext <= ctx.pageBudget) {
                     currentSlices.add(PageSlice(b, sliceOffset, b.text.length, isCont, precedingBlock = prev))
                     used += fullNeed
                     break
                 }
 
                 if (canSlice && measured.lineCount >= 4) {
-                    val availForLines = pageBudget - used - topP - psalmH
+                    val availForLines = ctx.pageBudget - used - topP - psalmH
                     val maxFitLines = countFittingLines(measured.lineBottomsDp, availForLines)
                     val chosenLines = chooseSafeSplitLines(
                         maxFitLines = maxFitLines,
@@ -1105,7 +561,6 @@ object BookPaginator {
         flushPage()
 
         val anchoredIdx = findAnchoredPageIndex(pages, anchorBlockId, anchorCharOffset)
-
         return PaginatedBookResult(
             pages = pages,
             anchoredPageIndex = anchoredIdx,

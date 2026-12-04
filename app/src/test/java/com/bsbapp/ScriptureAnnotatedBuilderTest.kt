@@ -45,21 +45,23 @@ class ScriptureAnnotatedBuilderTest {
             arrivalHighlightVerse = null,
         )
 
-        assertTrue(built.annotated.text.startsWith("1\u00A0In the beginning"))
+        // Verse 1 of any chapter NEVER displays a superscript verse number; verse 2+ does
+        assertTrue(built.annotated.text.startsWith("In the beginning"))
+        assertFalse(built.annotated.text.startsWith("1\u00A0"))
         assertTrue(built.annotated.text.contains("2\u00A0Now the earth"))
         assertTrue(built.annotated.spanStyles.any { it.item.baselineShift == BaselineShift(0.30f) })
 
-        // Raw offset 30 ("N" of "Now") maps after "1\u00A0" (2) + 30 + "2\u00A0" (2) = 34
+        // Raw offset 30 ("N" of "Now") maps after 30 chars of v1 + "2\u00A0" (2) = 32
         val renderedOfV2 = built.renderedOffsetForRaw(30)!!
         assertEquals('N', built.annotated.text[renderedOfV2])
         assertEquals(30, built.rawOffsetFor(renderedOfV2))
 
         // Poetic continuation segment (segmentIndex = 1) must NOT inject a duplicate verse number
-        val poeticLine2 = TestFixtures.block(2, 19, 23, 1, "q2", "I shall not want.", startVerse = 1, endVerse = 1)
+        val poeticLine2 = TestFixtures.block(2, 19, 23, 1, "q2", "He leads me beside quiet waters.", startVerse = 2, endVerse = 2)
         val builtPoetic = ScriptureAnnotatedBuilder.buildBlockText(
             block = poeticLine2,
-            segments = listOf(VerseSegmentEntity(3, 19, 23, 1, 2, segmentIndex = 1, startChar = 0, endChar = poeticLine2.text.length)),
-            segmentCountByVerse = mapOf((23 to 1) to 2),
+            segments = listOf(VerseSegmentEntity(3, 19, 23, 2, 2, segmentIndex = 1, startChar = 0, endChar = poeticLine2.text.length)),
+            segmentCountByVerse = mapOf((23 to 2) to 2),
             inlineSpans = emptyList(),
             highlights = emptyList(),
             palette = BsbPalettes.WarmCream,
@@ -69,7 +71,7 @@ class ScriptureAnnotatedBuilderTest {
             activeSelection = null,
             arrivalHighlightVerse = null,
         )
-        assertEquals("I shall not want.", builtPoetic.annotated.text)
+        assertEquals("He leads me beside quiet waters.", builtPoetic.annotated.text)
     }
 
     @Test
@@ -126,6 +128,49 @@ class ScriptureAnnotatedBuilderTest {
             arrivalHighlightVerse = null,
         )
         assertFalse(noRed.annotated.spanStyles.any { it.item.color == BsbPalettes.WarmCream.accent })
+    }
+
+    @Test
+    fun activeSelectionWithSavedHighlightShowsLiveColorPreviewInsteadOfSelectionBg() {
+        val raw = "The LORD is my shepherd."
+        val blk = TestFixtures.block(10, 19, 23, 0, "p", raw, startVerse = 1, endVerse = 1)
+        val segs = listOf(VerseSegmentEntity(1, 19, 23, 1, 10, 0, 0, raw.length))
+        val selection = ActiveWordSelection(
+            bookId = 19,
+            anchorBlockId = 10,
+            chapterNumber = 23,
+            startVerse = 1,
+            endVerse = 1,
+            startWordIdx = 1,
+            endWordIdx = 1,
+            isMultiVerseOrWholeVerse = false,
+            singleBlockRawRange = 4..7,
+            exactQuote = "LORD",
+            prefixQuote = "The ",
+            suffixQuote = " is",
+            existingHighlightId = 42L,
+            existingHighlightColorKey = "SAGE",
+            existingHighlightStyleKey = "WASH",
+        )
+
+        val built = ScriptureAnnotatedBuilder.buildBlockText(
+            block = blk,
+            segments = segs,
+            segmentCountByVerse = mapOf((23 to 1) to 1),
+            inlineSpans = emptyList(),
+            highlights = emptyList(),
+            palette = BsbPalettes.WarmCream,
+            fontChoice = FontChoice.LITERATA,
+            redLetterEnabled = true,
+            showVerseNumbers = false,
+            activeSelection = selection,
+            arrivalHighlightVerse = null,
+        )
+
+        val sageWash = BsbPalettes.WarmCream.highlightFor("SAGE").wash
+        assertTrue(built.annotated.spanStyles.any { it.item.background == sageWash })
+        assertFalse(built.annotated.spanStyles.any { it.item.background == BsbPalettes.WarmCream.selectionBg })
+        assertNotNull(built.selectionRenderedRange)
     }
 
     @Test
@@ -213,6 +258,88 @@ class ScriptureAnnotatedBuilderTest {
         assertTrue(built.annotated.spanStyles.any { it.item.background == BsbPalettes.WarmCream.accentSubtle })
         // Selection bounds exact ("LORD" = 4 until 8)
         assertEquals(4 until 8, built.selectionRenderedRange)
+    }
+
+    @Test
+    fun multiVersePartialHighlightRendersWordPreciseBoundsAndStaysBackwardCompatibleWithLegacyWholeVerseRows() {
+        val raw = "In the beginning God created. Now the earth was formless."
+        val blk = TestFixtures.block(11, 1, 1, 0, "p", raw, startVerse = 1, endVerse = 2)
+        val segs = listOf(
+            VerseSegmentEntity(1, 1, 1, 1, 11, 0, 0, 30),
+            VerseSegmentEntity(2, 1, 1, 2, 11, 0, 30, raw.length),
+        )
+        // Partial multi-verse highlight: v1 word 3 ("God created.") through v2 word 2 ("Now the earth")
+        val partialHl = HighlightEntity(
+            id = 10, verseId = VerseId.of(1, 1, 1), endVerseId = VerseId.of(1, 1, 2),
+            startWordIdx = 3, endWordIdx = 2, prefixQuote = "", exactQuote = "", suffixQuote = "",
+            colorKey = "OCHRE", styleKey = "WASH", createdAt = 1L,
+        )
+        val builtPartial = ScriptureAnnotatedBuilder.buildBlockText(
+            block = blk,
+            segments = segs,
+            segmentCountByVerse = mapOf((1 to 1) to 1, (1 to 2) to 1),
+            inlineSpans = emptyList(),
+            highlights = listOf(partialHl),
+            palette = BsbPalettes.WarmCream,
+            fontChoice = FontChoice.LITERATA,
+            redLetterEnabled = false,
+            showVerseNumbers = false,
+            activeSelection = null,
+            arrivalHighlightVerse = null,
+        )
+        val washSpans = builtPartial.annotated.spanStyles.filter { it.item.background == BsbPalettes.WarmCream.highlightFor("OCHRE").wash }
+        assertEquals(2, washSpans.size)
+        assertEquals("God created. ", raw.substring(washSpans[0].start, washSpans[0].end))
+        assertEquals("Now the earth", raw.substring(washSpans[1].start, washSpans[1].end))
+
+        // Legacy multi-verse highlight (startWordIdx=0, endWordIdx=999) still highlights 100% of both verses
+        val legacyHl = partialHl.copy(id = 11, startWordIdx = 0, endWordIdx = 999)
+        val builtLegacy = ScriptureAnnotatedBuilder.buildBlockText(
+            block = blk,
+            segments = segs,
+            segmentCountByVerse = mapOf((1 to 1) to 1, (1 to 2) to 1),
+            inlineSpans = emptyList(),
+            highlights = listOf(legacyHl),
+            palette = BsbPalettes.WarmCream,
+            fontChoice = FontChoice.LITERATA,
+            redLetterEnabled = false,
+            showVerseNumbers = false,
+            activeSelection = null,
+            arrivalHighlightVerse = null,
+        )
+        val legacySpans = builtLegacy.annotated.spanStyles.filter { it.item.background == BsbPalettes.WarmCream.highlightFor("OCHRE").wash }
+        assertEquals(2, legacySpans.size)
+        assertEquals("In the beginning God created. ", raw.substring(legacySpans[0].start, legacySpans[0].end))
+        assertEquals("Now the earth was formless.", raw.substring(legacySpans[1].start, legacySpans[1].end))
+    }
+
+    @Test
+    fun tappedVerseProducesTrimmedRenderedRangesExcludingSuperscriptNumeral() {
+        val text = "In the beginning God created. Now the earth was void."
+        val blk = TestFixtures.block(1, 1, 1, 0, "p", text, startVerse = 1, endVerse = 2)
+        val segs = listOf(
+            VerseSegmentEntity(1, 1, 1, 1, 1, segmentIndex = 0, startChar = 0, endChar = 30),
+            VerseSegmentEntity(2, 1, 1, 2, 1, segmentIndex = 0, startChar = 30, endChar = text.length),
+        )
+
+        val built = ScriptureAnnotatedBuilder.buildBlockText(
+            block = blk,
+            segments = segs,
+            segmentCountByVerse = mapOf((1 to 1) to 1, (1 to 2) to 1),
+            inlineSpans = emptyList(),
+            highlights = emptyList(),
+            palette = BsbPalettes.WarmCream,
+            fontChoice = FontChoice.LITERATA,
+            redLetterEnabled = true,
+            showVerseNumbers = true,
+            activeSelection = null,
+            arrivalHighlightVerse = null,
+            tappedVerseNumber = 2,
+        )
+
+        assertEquals(1, built.tappedVerseRenderedRanges.size)
+        val range = built.tappedVerseRenderedRanges.single()
+        assertEquals("Now the earth was void.", built.annotated.text.substring(range.first, range.last + 1))
     }
 
     @Test

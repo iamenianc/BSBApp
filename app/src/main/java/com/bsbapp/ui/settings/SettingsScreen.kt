@@ -381,6 +381,18 @@ fun SettingsScreen(
                     onCommit = { readerViewModel.updateMarginScale(it) },
                 )
 
+                Spacer(Modifier.height(6.dp))
+                EditorialSliderControl(
+                    label = "Landscape Width",
+                    valueText = "${(settings.landscapeWidthFraction * 100).roundToInt()}%",
+                    value = settings.landscapeWidthFraction,
+                    valueRange = ReaderBounds.MIN_LANDSCAPE_WIDTH_FRACTION..ReaderBounds.MAX_LANDSCAPE_WIDTH_FRACTION,
+                    stepDelta = ReaderBounds.LANDSCAPE_WIDTH_STEP,
+                    fontFamily = fontFamily,
+                    onLivePreview = { readerViewModel.previewLandscapeWidthFraction(it) },
+                    onCommit = { readerViewModel.updateLandscapeWidthFraction(it) },
+                )
+
                 SettingToggleRow(
                     title = "Justified Prose & Hyphenation",
                     subtitle = "Balanced inter-word spacing; gracefully switches to ragged-right in narrow columns or large print",

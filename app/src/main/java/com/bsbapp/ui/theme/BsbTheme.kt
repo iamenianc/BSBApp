@@ -166,6 +166,24 @@ object BsbPalettes {
         highlights = lightHighlights(false),
     )
 
+    val SageGreen = BsbPalette(
+        theme = ReadingTheme.SAGE_GREEN,
+        isDark = false,
+        paper = Color(0xFFE3EBE2),          // Calm botanical sage paper
+        surface = Color(0xFFD6E1D5),
+        surfaceSubtle = Color(0xFFDCE6DB),
+        ink = Color(0xFF1A241C),            // Deep forest-charcoal ink (> 12:1 contrast)
+        inkSecondary = Color(0xFF47574B),
+        inkMuted = Color(0xFF66786A),
+        hairline = Color(0xFFBDCAB9),
+        accent = Color(0xFF7D3629),         // Muted archival rubric vermilion (> 6.5:1 contrast)
+        accentSubtle = Color(0x1F7D3629),
+        onInkAccent = Color(0xFFF0B69E),    // >= 9:1 contrast on SageGreen ink (#1A241C)
+        selectionBg = Color(0x387D3629),
+        spineShadow = Color(0x181A241C),
+        highlights = lightHighlights(false),
+    )
+
     val SoftCharcoal = BsbPalette(
         theme = ReadingTheme.SOFT_CHARCOAL,
         isDark = true,
@@ -181,6 +199,24 @@ object BsbPalettes {
         onInkAccent = Color(0xFF6E1B0F),    // >= 8.4:1 contrast on SoftCharcoal ink (#E5DEC9)
         selectionBg = Color(0x3DCD7C68),
         spineShadow = Color(0x30000000),
+        highlights = darkHighlights(false),
+    )
+
+    val DarkBlue = BsbPalette(
+        theme = ReadingTheme.DARK_BLUE,
+        isDark = true,
+        paper = Color(0xFF111B29),          // Calm deep midnight navy
+        surface = Color(0xFF192638),
+        surfaceSubtle = Color(0xFF152030),
+        ink = Color(0xFFE2E8F0),            // Soft mist-white ink (> 13:1 contrast)
+        inkSecondary = Color(0xFF9AA9BC),
+        inkMuted = Color(0xFF6D7E94),
+        hairline = Color(0xFF28384F),
+        accent = Color(0xFFD6866E),         // Warm soft vermilion (> 6.0:1 contrast)
+        accentSubtle = Color(0x26D6866E),
+        onInkAccent = Color(0xFF6E1B0F),    // >= 8.5:1 contrast on DarkBlue ink (#E2E8F0)
+        selectionBg = Color(0x3DD6866E),
+        spineShadow = Color(0x38000000),
         highlights = darkHighlights(false),
     )
 
@@ -242,7 +278,9 @@ object BsbPalettes {
     fun forTheme(theme: ReadingTheme): BsbPalette = when (theme) {
         ReadingTheme.WARM_CREAM -> WarmCream
         ReadingTheme.MUTED_STONE -> MutedStone
+        ReadingTheme.SAGE_GREEN -> SageGreen
         ReadingTheme.SOFT_CHARCOAL -> SoftCharcoal
+        ReadingTheme.DARK_BLUE -> DarkBlue
         ReadingTheme.AMOLED_DARK -> AmoledDark
         ReadingTheme.HIGH_CONTRAST_LIGHT -> HighContrastLight
         ReadingTheme.HIGH_CONTRAST_DARK -> HighContrastDark
@@ -351,6 +389,82 @@ object BsbFonts {
         )
     }
 
+    val spectral: FontFamily by lazy {
+        FontFamily(
+            Font(
+                resId = R.font.spectral_regular,
+                weight = FontWeight.Normal,
+                style = FontStyle.Normal,
+            ),
+            Font(
+                resId = R.font.spectral_medium,
+                weight = FontWeight.Medium,
+                style = FontStyle.Normal,
+            ),
+            Font(
+                resId = R.font.spectral_semibold,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Normal,
+            ),
+            Font(
+                resId = R.font.spectral_bold,
+                weight = FontWeight.Bold,
+                style = FontStyle.Normal,
+            ),
+            Font(
+                resId = R.font.spectral_italic,
+                weight = FontWeight.Normal,
+                style = FontStyle.Italic,
+            ),
+            Font(
+                resId = R.font.spectral_semibold_italic,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Italic,
+            ),
+        )
+    }
+
+    val alegreya: FontFamily by lazy {
+        FontFamily(
+            Font(
+                resId = R.font.alegreya_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+            ),
+            Font(
+                resId = R.font.alegreya_variable,
+                weight = FontWeight.Medium,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+            ),
+            Font(
+                resId = R.font.alegreya_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+            ),
+            Font(
+                resId = R.font.alegreya_variable,
+                weight = FontWeight.Bold,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+            ),
+            Font(
+                resId = R.font.alegreya_italic_variable,
+                weight = FontWeight.Normal,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+            ),
+            Font(
+                resId = R.font.alegreya_italic_variable,
+                weight = FontWeight.SemiBold,
+                style = FontStyle.Italic,
+                variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+            ),
+        )
+    }
+
     val atkinsonNext: FontFamily by lazy {
         FontFamily(
             Font(
@@ -416,6 +530,64 @@ object BsbFonts {
     }
 
     private val literataOpszCache = java.util.concurrent.ConcurrentHashMap<Int, FontFamily>()
+    private val sourceSerif4OpszCache = java.util.concurrent.ConcurrentHashMap<Int, FontFamily>()
+
+    private fun buildSourceSerif4Family(opszSp: Int): FontFamily = FontFamily(
+        Font(
+            resId = R.font.source_serif_4_variable,
+            weight = FontWeight.Normal,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(400),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.source_serif_4_variable,
+            weight = FontWeight.Medium,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(500),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.source_serif_4_variable,
+            weight = FontWeight.SemiBold,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(600),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.source_serif_4_variable,
+            weight = FontWeight.Bold,
+            style = FontStyle.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(700),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.source_serif_4_italic_variable,
+            weight = FontWeight.Normal,
+            style = FontStyle.Italic,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(400),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+        Font(
+            resId = R.font.source_serif_4_italic_variable,
+            weight = FontWeight.SemiBold,
+            style = FontStyle.Italic,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(600),
+                FontVariation.opticalSizing(opszSp.sp),
+            ),
+        ),
+    )
 
     private fun buildLiterataFamily(opszSp: Int): FontFamily = FontFamily(
         Font(
@@ -487,17 +659,42 @@ object BsbFonts {
         return literataOpszCache.getOrPut(bucket) { buildLiterataFamily(bucket) }
     }
 
+    /**
+     * Dynamic Source Serif 4 optical sizing (`opsz` 8..60) in cached buckets matching Literata.
+     */
+    fun sourceSerif4ForOpticalSize(opticalSizeSp: Float): FontFamily {
+        val bucket = when {
+            opticalSizeSp <= 11f -> 10
+            opticalSizeSp >= 36f -> 42
+            else -> ((opticalSizeSp / 2f).roundToInt() * 2).coerceIn(12, 34)
+        }
+        return sourceSerif4OpszCache.getOrPut(bucket) { buildSourceSerif4Family(bucket) }
+    }
+
     fun forChoice(choice: FontChoice, opticalSizeSp: Float = 18f): FontFamily = when (choice) {
         FontChoice.LITERATA -> literataForOpticalSize(opticalSizeSp)
         FontChoice.EB_GARAMOND -> ebGaramond
+        FontChoice.SOURCE_SERIF_4 -> sourceSerif4ForOpticalSize(opticalSizeSp)
+        FontChoice.SPECTRAL -> spectral
+        FontChoice.ALEGREYA -> alegreya
         FontChoice.ATKINSON_HYPERLEGIBLE -> atkinsonNext
     }
 
-    fun supportsSmallCapsFeature(choice: FontChoice): Boolean =
-        choice == FontChoice.LITERATA || choice == FontChoice.EB_GARAMOND
+    fun supportsSmallCapsFeature(choice: FontChoice): Boolean = when (choice) {
+        FontChoice.LITERATA,
+        FontChoice.EB_GARAMOND,
+        FontChoice.SOURCE_SERIF_4,
+        FontChoice.SPECTRAL,
+        FontChoice.ALEGREYA -> true
+        FontChoice.ATKINSON_HYPERLEGIBLE -> false
+    }
 
     fun bodyFeatureSettings(choice: FontChoice): String = when (choice) {
-        FontChoice.LITERATA, FontChoice.EB_GARAMOND -> "onum, liga, kern"
+        FontChoice.LITERATA,
+        FontChoice.EB_GARAMOND,
+        FontChoice.SOURCE_SERIF_4,
+        FontChoice.SPECTRAL,
+        FontChoice.ALEGREYA -> "onum, liga, kern"
         FontChoice.ATKINSON_HYPERLEGIBLE -> "kern, liga"
     }
 

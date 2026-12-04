@@ -35,7 +35,9 @@ class ThemeAccessibilityAndRoutesTest {
         val defaultThemes = listOf(
             ReadingTheme.WARM_CREAM,
             ReadingTheme.MUTED_STONE,
+            ReadingTheme.SAGE_GREEN,
             ReadingTheme.SOFT_CHARCOAL,
+            ReadingTheme.DARK_BLUE,
             ReadingTheme.AMOLED_DARK,
         )
         for (theme in defaultThemes) {
@@ -83,20 +85,26 @@ class ThemeAccessibilityAndRoutesTest {
 
     @Test
     fun fontOpenTypeFeatureSettingsMatchTypefaceCapabilities() {
-        assertTrue(BsbFonts.supportsSmallCapsFeature(FontChoice.LITERATA))
-        assertTrue(BsbFonts.supportsSmallCapsFeature(FontChoice.EB_GARAMOND))
+        val serifs = listOf(
+            FontChoice.LITERATA,
+            FontChoice.EB_GARAMOND,
+            FontChoice.SOURCE_SERIF_4,
+            FontChoice.SPECTRAL,
+            FontChoice.ALEGREYA,
+        )
+        for (serif in serifs) {
+            assertTrue("${serif.name} should support native small caps", BsbFonts.supportsSmallCapsFeature(serif))
+            assertEquals("onum, liga, kern", BsbFonts.bodyFeatureSettings(serif))
+            assertEquals("c2sc, kern, liga", BsbFonts.smallCapsFromCapsFeatureSettings(serif))
+            assertEquals("smcp, kern, liga", BsbFonts.smallCapsFeatureSettings(serif))
+            assertEquals("lnum, kern", BsbFonts.liningNumeralFeatureSettings(serif))
+        }
+
         assertFalse(BsbFonts.supportsSmallCapsFeature(FontChoice.ATKINSON_HYPERLEGIBLE))
-
-        assertEquals("onum, liga, kern", BsbFonts.bodyFeatureSettings(FontChoice.LITERATA))
-        assertEquals("onum, liga, kern", BsbFonts.bodyFeatureSettings(FontChoice.EB_GARAMOND))
         assertEquals("kern, liga", BsbFonts.bodyFeatureSettings(FontChoice.ATKINSON_HYPERLEGIBLE))
-
-        assertEquals("c2sc, kern, liga", BsbFonts.smallCapsFromCapsFeatureSettings(FontChoice.LITERATA))
         assertEquals("kern, liga", BsbFonts.smallCapsFromCapsFeatureSettings(FontChoice.ATKINSON_HYPERLEGIBLE))
-
-        assertEquals("smcp, kern, liga", BsbFonts.smallCapsFeatureSettings(FontChoice.EB_GARAMOND))
         assertEquals("kern, liga", BsbFonts.smallCapsFeatureSettings(FontChoice.ATKINSON_HYPERLEGIBLE))
-        assertEquals("lnum, kern", BsbFonts.liningNumeralFeatureSettings(FontChoice.LITERATA))
+        assertEquals("lnum, kern", BsbFonts.liningNumeralFeatureSettings(FontChoice.ATKINSON_HYPERLEGIBLE))
     }
 
     @Test

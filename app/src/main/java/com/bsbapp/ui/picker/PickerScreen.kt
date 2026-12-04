@@ -10,19 +10,27 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -74,6 +82,7 @@ import com.bsbapp.ui.theme.LocalBsbPalette
 import com.bsbapp.ui.theme.LocalInstantCutMotion
 import org.koin.androidx.compose.koinViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PickerScreen(
     currentBookId: Int,
@@ -88,14 +97,10 @@ fun PickerScreen(
     val fontFamily = BsbFonts.forChoice(fontChoice)
 
     fun navigateAndReset(bookId: Int, chapter: Int, verse: Int) {
-        viewModel.onQuickRefChanged("")
-        viewModel.clearSelectedBook()
         onNavigateToPassage(bookId, chapter, verse)
     }
 
     fun closeAndReset() {
-        viewModel.onQuickRefChanged("")
-        viewModel.clearSelectedBook()
         onClose()
     }
 
@@ -114,12 +119,17 @@ fun PickerScreen(
         }
     }
 
+    // Visibility-invariant system insets so dragging the drawer out over an immersive reader never jumps vertically
+    val stableSystemInsets = WindowInsets.statusBarsIgnoringVisibility
+        .union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Top + WindowInsetsSides.Start)
+        .union(WindowInsets.navigationBarsIgnoringVisibility.only(WindowInsetsSides.Bottom + WindowInsetsSides.Start))
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.paper)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(stableSystemInsets)
     ) {
         // Flat editorial top bar (fontScale-safe minHeight = 56.dp)
         Row(
@@ -353,6 +363,11 @@ fun PickerScreen(
     }
 }
 
+private sealed interface BookColumnCell {
+    data class SectionHeader(val title: String) : BookColumnCell
+    data class Book(val book: BookEntity) : BookColumnCell
+}
+
 @Composable
 private fun BookListSection(
     books: List<BookEntity>,
@@ -367,6 +382,8 @@ private fun BookListSection(
 ) {
     val palette = LocalBsbPalette.current
     val listState = rememberLazyListState()
+    val otListState = rememberLazyListState()
+    val ntListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val fontScale = LocalDensity.current.fontScale
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -389,41 +406,77 @@ private fun BookListSection(
         )
     }.filter { it.second.isNotEmpty() }
 
-    val sectionHeaderIndex = remember(grouped, effectiveCompactGrid) {
-        val map = LinkedHashMap<String, Int>()
-        var idx = 0
-        for ((title, list) in grouped) {
-            map[title] = idx
-            idx += 1 + if (effectiveCompactGrid) (list.size + 1) / 2 else list.size
+    // In 2-column mode, column 1 is strictly Old Testament (or Tanakh OT sections) and column 2 is New Testament.
+    val twoColumnData = remember(grouped, effectiveCompactGrid) {
+        if (!effectiveCompactGrid) {
+            null
+        } else {
+            val otCells = ArrayList<BookColumnCell>()
+            val ntCells = ArrayList<BookColumnCell>()
+            val headerRows = LinkedHashMap<String, Int>()
+            for ((title, list) in grouped) {
+                if (title == "NEW TESTAMENT") {
+                    headerRows[title] = ntCells.size
+                    ntCells.add(BookColumnCell.SectionHeader(title))
+                    list.forEach { ntCells.add(BookColumnCell.Book(it)) }
+                } else {
+                    headerRows[title] = otCells.size
+                    otCells.add(BookColumnCell.SectionHeader(title))
+                    list.forEach { otCells.add(BookColumnCell.Book(it)) }
+                }
+            }
+            Triple(otCells, ntCells, headerRows)
         }
-        map
+    }
+
+    val sectionHeaderIndex = remember(grouped, effectiveCompactGrid, twoColumnData) {
+        if (twoColumnData != null) {
+            twoColumnData.third
+        } else {
+            val map = LinkedHashMap<String, Int>()
+            var idx = 0
+            for ((title, list) in grouped) {
+                map[title] = idx
+                idx += 1 + list.size
+            }
+            map
+        }
     }
 
     // Item 5: Auto-scroll to currentBookId on launch
     LaunchedEffect(books.size, canonOrder, currentBookId, effectiveCompactGrid) {
         if (bookNameQuery.isEmpty() && grouped.isNotEmpty()) {
-            var flatIdx = 0
-            for ((_, list) in grouped) {
-                flatIdx++ // section header item
-                val hit = list.indexOfFirst { it.id == currentBookId }
-                if (hit >= 0) {
-                    val rowOffset = if (effectiveCompactGrid) hit / 2 else hit
-                    listState.scrollToItem((flatIdx + rowOffset - 1).coerceAtLeast(0))
-                    break
+            if (twoColumnData != null) {
+                val (otCells, ntCells, _) = twoColumnData
+                val otRow = otCells.indexOfFirst { it is BookColumnCell.Book && it.book.id == currentBookId }
+                val ntRow = ntCells.indexOfFirst { it is BookColumnCell.Book && it.book.id == currentBookId }
+                when {
+                    otRow >= 0 -> otListState.scrollToItem((otRow - 1).coerceAtLeast(0))
+                    ntRow >= 0 -> ntListState.scrollToItem((ntRow - 1).coerceAtLeast(0))
                 }
-                flatIdx += if (effectiveCompactGrid) (list.size + 1) / 2 else list.size
+            } else {
+                var flatIdx = 0
+                for ((_, list) in grouped) {
+                    flatIdx++ // section header item
+                    val hit = list.indexOfFirst { it.id == currentBookId }
+                    if (hit >= 0) {
+                        listState.scrollToItem((flatIdx + hit - 1).coerceAtLeast(0))
+                        break
+                    }
+                    flatIdx += list.size
+                }
             }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Testament / Tanakh quick-jump pills + compact 2-column grid toggle (>= 48dp targets)
+        // Testament / Tanakh quick-jump bar + compact 2-column grid toggle
         if (grouped.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.paper)
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -446,16 +499,26 @@ private fun BookListSection(
                         }
                         Box(
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 36.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(palette.surfaceSubtle)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
+                                .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
                                 .clickable {
                                     sectionHeaderIndex[title]?.let { targetIdx ->
-                                        scope.launch { listState.animateScrollToItem(targetIdx) }
+                                        scope.launch {
+                                            if (twoColumnData != null) {
+                                                if (title == "NEW TESTAMENT") {
+                                                    ntListState.animateScrollToItem(targetIdx)
+                                                } else {
+                                                    otListState.animateScrollToItem(targetIdx)
+                                                }
+                                            } else {
+                                                listState.animateScrollToItem(targetIdx)
+                                            }
+                                        }
                                     }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             BasicText(
@@ -472,12 +535,12 @@ private fun BookListSection(
                 }
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .background(if (compactGrid) palette.accentSubtle else palette.surfaceSubtle)
-                        .border(1.dp, if (compactGrid) palette.accent else palette.hairline, RoundedCornerShape(14.dp))
+                        .border(1.dp, if (compactGrid) palette.accent else palette.hairline, RoundedCornerShape(6.dp))
                         .clickable(onClick = onToggleCompactGrid)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
@@ -506,85 +569,91 @@ private fun BookListSection(
                     style = TextStyle(fontFamily = fontFamily, fontSize = 14.5.sp, fontStyle = FontStyle.Italic, color = palette.inkSecondary),
                 )
             }
+        } else if (twoColumnData != null) {
+            val (otCells, ntCells, _) = twoColumnData
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LazyColumn(
+                    state = otListState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(
+                        items = otCells,
+                        key = { cell ->
+                            when (cell) {
+                                is BookColumnCell.SectionHeader -> "ot_sec_${cell.title}"
+                                is BookColumnCell.Book -> "ot_book_${cell.book.id}"
+                            }
+                        },
+                    ) { cell ->
+                        BookColumnCellView(
+                            cell = cell,
+                            currentBookId = currentBookId,
+                            bookProgressById = bookProgressById,
+                            fontFamily = fontFamily,
+                            onBookClick = onBookClick,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                LazyColumn(
+                    state = ntListState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(
+                        items = ntCells,
+                        key = { cell ->
+                            when (cell) {
+                                is BookColumnCell.SectionHeader -> "nt_sec_${cell.title}"
+                                is BookColumnCell.Book -> "nt_book_${cell.book.id}"
+                            }
+                        },
+                    ) { cell ->
+                        BookColumnCellView(
+                            cell = cell,
+                            currentBookId = currentBookId,
+                            bookProgressById = bookProgressById,
+                            fontFamily = fontFamily,
+                            onBookClick = onBookClick,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         } else LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 32.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
         ) {
             grouped.forEach { (sectionTitle, sectionBooks) ->
-                item(key = "sec_$sectionTitle") {
-                    BasicText(
-                        text = sectionTitle,
-                        style = TextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.16.em,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.inkMuted,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
-                    )
-                }
-                if (effectiveCompactGrid) {
-                    val pairs = sectionBooks.chunked(2)
-                    items(items = pairs, key = { pair -> "grid_${pair.first().id}" }) { pair ->
-                        Row(
+                    item(key = "sec_$sectionTitle") {
+                        BasicText(
+                            text = sectionTitle,
+                            style = TextStyle(
+                                fontFamily = fontFamily,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 0.16.em,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkMuted,
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (book in pair) {
-                                val isCurrent = book.id == currentBookId
-                                val prog = bookProgressById[book.id]
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 52.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (isCurrent) palette.accentSubtle else palette.surfaceSubtle)
-                                        .border(
-                                            width = 0.75.dp,
-                                            color = if (isCurrent) palette.accent else palette.hairline,
-                                            shape = RoundedCornerShape(6.dp),
-                                        )
-                                        .clickable { onBookClick(book) }
-                                        .padding(horizontal = 11.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    BasicText(
-                                        text = book.name,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = TextStyle(
-                                            fontFamily = fontFamily,
-                                            fontSize = 14.sp,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (isCurrent) palette.accent else palette.ink,
-                                        ),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    BasicText(
-                                        text = prog?.let { "${it.chapterNumber}:${it.verseNumber}" } ?: "${book.chapterCount}",
-                                        style = TextStyle(
-                                            fontFamily = fontFamily,
-                                            fontSize = 11.sp,
-                                            color = if (prog != null) palette.accent else palette.inkMuted,
-                                            fontFeatureSettings = "onum",
-                                        ),
-                                        modifier = Modifier.padding(start = 4.dp),
-                                    )
-                                }
-                            }
-                            if (pair.size == 1) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
+                                .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 4.dp),
+                        )
                     }
-                } else {
                     items(items = sectionBooks, key = { it.id }) { book ->
                         val isCurrent = book.id == currentBookId
                         val prog = bookProgressById[book.id]
@@ -592,31 +661,33 @@ private fun BookListSection(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
+                                    .defaultMinSize(minHeight = 38.dp)
                                     .background(if (isCurrent) palette.accentSubtle else palette.paper)
                                     .clickable { onBookClick(book) }
-                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                    .padding(horizontal = 18.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     BasicText(
                                         text = book.name,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         style = TextStyle(
                                             fontFamily = fontFamily,
-                                            fontSize = 16.sp,
+                                            fontSize = 15.sp,
                                             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (isCurrent) palette.accent else palette.ink,
                                         ),
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (prog != null) {
                                         BasicText(
                                             text = "Ch. ${prog.chapterNumber}:${prog.verseNumber}",
                                             style = TextStyle(
                                                 fontFamily = fontFamily,
-                                                fontSize = 11.5.sp,
+                                                fontSize = 11.sp,
                                                 color = palette.accent,
                                                 fontFeatureSettings = "onum",
                                             ),
@@ -626,7 +697,7 @@ private fun BookListSection(
                                         text = "${book.chapterCount} ch",
                                         style = TextStyle(
                                             fontFamily = fontFamily,
-                                            fontSize = 12.sp,
+                                            fontSize = 11.5.sp,
                                             color = palette.inkMuted,
                                             fontFeatureSettings = "onum",
                                         ),
@@ -636,13 +707,85 @@ private fun BookListSection(
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp)
+                                    .padding(horizontal = 18.dp)
                                     .height(0.5.dp)
                                     .background(palette.hairline.copy(alpha = 0.7f))
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+
+@Composable
+private fun BookColumnCellView(
+    cell: BookColumnCell?,
+    currentBookId: Int,
+    bookProgressById: Map<Int, BookProgressEntity>,
+    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    onBookClick: (BookEntity) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalBsbPalette.current
+    when (cell) {
+        null -> Spacer(modifier)
+        is BookColumnCell.SectionHeader -> {
+            BasicText(
+                text = cell.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    fontFamily = fontFamily,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.14.em,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.inkMuted,
+                ),
+                modifier = modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 3.dp),
+            )
+        }
+        is BookColumnCell.Book -> {
+            val book = cell.book
+            val isCurrent = book.id == currentBookId
+            val prog = bookProgressById[book.id]
+            Row(
+                modifier = modifier
+                    .defaultMinSize(minHeight = 36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isCurrent) palette.accentSubtle else palette.surfaceSubtle)
+                    .border(
+                        width = 0.75.dp,
+                        color = if (isCurrent) palette.accent else palette.hairline,
+                        shape = RoundedCornerShape(6.dp),
+                    )
+                    .clickable { onBookClick(book) }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    text = book.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(
+                        fontFamily = fontFamily,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isCurrent) palette.accent else palette.ink,
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                BasicText(
+                    text = prog?.let { "${it.chapterNumber}:${it.verseNumber}" } ?: "${book.chapterCount}",
+                    style = TextStyle(
+                        fontFamily = fontFamily,
+                        fontSize = 10.5.sp,
+                        color = if (prog != null) palette.accent else palette.inkMuted,
+                        fontFeatureSettings = "onum",
+                    ),
+                    modifier = Modifier.padding(start = 4.dp),
+                )
             }
         }
     }

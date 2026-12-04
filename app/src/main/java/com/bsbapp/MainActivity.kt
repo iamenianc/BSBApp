@@ -43,7 +43,9 @@ import com.bsbapp.ui.navigation.PickerRoute
 import com.bsbapp.ui.navigation.ReaderRoute
 import com.bsbapp.ui.navigation.SearchRoute
 import com.bsbapp.ui.navigation.SettingsRoute
+import com.bsbapp.ui.picker.BookPickerEdgeDrawer
 import com.bsbapp.ui.picker.PickerScreen
+import com.bsbapp.ui.picker.PickerViewModel
 import com.bsbapp.ui.reader.HingePosture
 import com.bsbapp.ui.reader.ReaderScreen
 import com.bsbapp.ui.reader.ReaderViewModel
@@ -88,6 +90,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val readerViewModel: ReaderViewModel = koinViewModel()
+            val pickerViewModel: PickerViewModel = koinViewModel()
             val readerState by readerViewModel.uiState.collectAsStateWithLifecycle()
 
             var hingePosture by remember { mutableStateOf(HingePosture()) }
@@ -167,13 +170,22 @@ class MainActivity : ComponentActivity() {
                     )
                 ) { mutableStateListOf<AppRoute>(ReaderRoute) }
                 val isOnReader = backStack.lastOrNull() is ReaderRoute
+                var pickerDrawerOpen by rememberSaveable { mutableStateOf(false) }
 
                 fun pushRoute(route: AppRoute) {
                     if (backStack.lastOrNull()?.let { it::class == route::class } == true) return
+                    pickerDrawerOpen = false
                     backStack.add(route)
                 }
 
+                val canEdgeSwipePicker = isOnReader &&
+                    readerState.noteEditor == null &&
+                    readerState.referenceSheet == null &&
+                    !readerState.displaySheetVisible &&
+                    readerState.activeSelection == null
+
                 val canTurnWithVolumeKeys = isOnReader &&
+                    !pickerDrawerOpen &&
                     readerState.settings.volumeKeyPageTurn &&
                     readerState.noteEditor == null &&
                     readerState.activeSelection == null &&
@@ -185,6 +197,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val immersiveFullscreen = isOnReader &&
+                    !pickerDrawerOpen &&
                     !readerState.chromeVisible &&
                     !readerState.displaySheetVisible &&
                     readerState.activeSelection == null &&
@@ -239,31 +252,43 @@ class MainActivity : ComponentActivity() {
                     entryProvider = { route ->
                         when (route) {
                             is ReaderRoute -> NavEntry(route) {
-                                ReaderScreen(
-                                    uiState = readerState,
-                                    isImmersive = immersiveFullscreen,
-                                    hingePosture = hingePosture,
-                                    volumeKeyEvents = volumeKeyEvents,
-                                    onOpenPicker = {
-                                        pushRoute(
-                                            PickerRoute(
-                                                currentBookId = readerState.currentBook?.id ?: 1,
-                                                currentChapter = readerState.currentChapter,
-                                            )
+                                BookPickerEdgeDrawer(
+                                    isOpen = pickerDrawerOpen,
+                                    edgeSwipeEnabled = canEdgeSwipePicker,
+                                    onOpenChange = { pickerDrawerOpen = it },
+                                    drawerContent = { closeDrawer ->
+                                        PickerScreen(
+                                            currentBookId = readerState.currentBook?.id ?: 1,
+                                            currentChapter = readerState.currentChapter,
+                                            fontChoice = readerState.settings.fontChoice,
+                                            onNavigateToPassage = { bookId, ch, v ->
+                                                closeDrawer()
+                                                readerViewModel.jumpToPassage(bookId, ch, v, pushBackStack = true)
+                                            },
+                                            onClose = closeDrawer,
+                                            viewModel = pickerViewModel,
                                         )
                                     },
-                                    onOpenSearch = {
-                                        pushRoute(
-                                            SearchRoute(
-                                                currentBookId = readerState.currentBook?.id ?: 1,
-                                                currentBookName = readerState.currentBook?.name ?: "",
+                                ) {
+                                    ReaderScreen(
+                                        uiState = readerState,
+                                        isImmersive = immersiveFullscreen,
+                                        hingePosture = hingePosture,
+                                        volumeKeyEvents = volumeKeyEvents,
+                                        onOpenPicker = { pickerDrawerOpen = true },
+                                        onOpenSearch = {
+                                            pushRoute(
+                                                SearchRoute(
+                                                    currentBookId = readerState.currentBook?.id ?: 1,
+                                                    currentBookName = readerState.currentBook?.name ?: "",
+                                                )
                                             )
-                                        )
-                                    },
-                                    onOpenLibrary = { pushRoute(LibraryRoute(0)) },
-                                    onOpenSettings = { pushRoute(SettingsRoute) },
-                                    viewModel = readerViewModel,
-                                )
+                                        },
+                                        onOpenLibrary = { pushRoute(LibraryRoute(0)) },
+                                        onOpenSettings = { pushRoute(SettingsRoute) },
+                                        viewModel = readerViewModel,
+                                    )
+                                }
                             }
 
                             is PickerRoute -> NavEntry(route) {
@@ -276,6 +301,7 @@ class MainActivity : ComponentActivity() {
                                         readerViewModel.jumpToPassage(bookId, ch, v, pushBackStack = true)
                                     },
                                     onClose = { popRoute() },
+                                    viewModel = pickerViewModel,
                                 )
                             }
 

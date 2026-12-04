@@ -19,6 +19,7 @@
 
 - **Strict offline invariant:** Never add network permissions, HTTP clients, or remote calls.
 - **Database separation:** Keep `bsb.db.gzip` read-only and separate from `BBCCCVVV`-keyed `user.db`.
+- **No pills or chips:** Never use pill/capsule shapes or chip components anywhere in the UI.
 - **Scripture DB:** Regenerate and verify with `python tools/build_bible_db.py` and `python tools/verify_bible_db.py`.
 - **Test & build:** Run `./gradlew testDebugUnitTest` for unit tests and `./gradlew assembleRelease` for release builds.
 - **Deploy:** Run `./gradlew deployReleaseApk` when finishing a body of work to copy `BSBApp.apk` to Google Drive (`G:\My Drive\myApps`).

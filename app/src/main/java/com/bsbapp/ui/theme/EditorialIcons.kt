@@ -526,4 +526,73 @@ object EditorialIcons {
             }
         }
     }
+
+    /** Chisel-tip highlight marker icon for WASH highlight style. */
+    val HighlightMarker: ImageVector by lazy {
+        icon("HighlightMarker") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(15.5f, 4.5f)
+                lineTo(19.5f, 8.5f)
+                lineTo(10.5f, 17.5f)
+                lineTo(6f, 18f)
+                lineTo(6.5f, 13.5f)
+                close()
+                moveTo(13f, 7f)
+                lineTo(17f, 11f)
+                moveTo(4.5f, 20.5f)
+                horizontalLineTo(19.5f)
+            }
+        }
+    }
+
+    /** Typographic U with underline rule for UNDERLINE annotation style. */
+    val Underline: ImageVector by lazy {
+        icon("Underline") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(7f, 4.5f)
+                verticalLineTo(11f)
+                curveTo(7f, 14.5f, 9f, 16.5f, 12f, 16.5f)
+                curveTo(15f, 16.5f, 17f, 14.5f, 17f, 11f)
+                verticalLineTo(4.5f)
+                moveTo(5.5f, 19.5f)
+                horizontalLineTo(18.5f)
+            }
+        }
+    }
+
+    /** Vertical left margin bar beside text lines for MARGIN_BAR annotation style. */
+    val MarginBar: ImageVector by lazy {
+        icon("MarginBar") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 2.4f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(5.5f, 5f)
+                verticalLineTo(19f)
+            }
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(10f, 7.5f)
+                horizontalLineTo(19f)
+                moveTo(10f, 12f)
+                horizontalLineTo(19f)
+                moveTo(10f, 16.5f)
+                horizontalLineTo(16.5f)
+            }
+        }
+    }
 }

@@ -41,7 +41,12 @@ class SearchViewModel(
     init {
         viewModelScope.launch {
             val books = bibleRepo.getBooks()
-            _uiState.update { it.copy(books = books) }
+            _uiState.update { state ->
+                state.copy(
+                    books = books,
+                    parsedReference = if (state.query.isNotBlank()) ReferenceParser.parse(state.query, books) else state.parsedReference,
+                )
+            }
         }
     }
 

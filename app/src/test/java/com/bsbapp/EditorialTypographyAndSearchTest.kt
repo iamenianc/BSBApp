@@ -3,6 +3,7 @@ package com.bsbapp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.bsbapp.data.bible.BlockEntity
 import com.bsbapp.data.bible.BookEntity
@@ -13,7 +14,12 @@ import com.bsbapp.data.prefs.PageTapMode
 import com.bsbapp.data.prefs.ReaderSettings
 import com.bsbapp.data.prefs.ReadingTheme
 import com.bsbapp.ui.reader.ChapterMarkerMode
+import com.bsbapp.ui.reader.ReaderTypographyMetrics
 import com.bsbapp.ui.reader.ScriptureAnnotatedBuilder
+import com.bsbapp.ui.reader.buildScriptureBlockTextStyle
+import com.bsbapp.ui.reader.computeBlockExtraStartIndentDp
+import com.bsbapp.ui.reader.computeIndentUnitDp
+import com.bsbapp.ui.reader.effectiveFontScale
 import com.bsbapp.ui.reader.evaluatePaginationTapZone
 import com.bsbapp.ui.reader.formatPsalmChapterHeadingText
 import com.bsbapp.ui.reader.psalmHeadingBlockIdsByChapter
@@ -209,17 +215,25 @@ class EditorialTypographyAndSearchTest {
         assertTrue("Expected Atkinson optical weight compensation (Medium + 0.84em) on 'ORD'", atkTail != null)
         assertEquals("ORD", atkinson.annotated.text.substring(atkTail!!.start, atkTail.end))
 
-        val garamond = ScriptureAnnotatedBuilder.buildBlockText(
-            block = block, segments = emptyList(), segmentCountByVerse = emptyMap(),
-            inlineSpans = spans, highlights = emptyList(), palette = BsbPalettes.WarmCream,
-            fontChoice = FontChoice.EB_GARAMOND, redLetterEnabled = true,
-            showVerseNumbers = false, activeSelection = null, arrivalHighlightVerse = null,
-        )
-        val garTail = garamond.annotated.spanStyles.firstOrNull {
-            it.item.fontFeatureSettings == "c2sc, kern, liga"
+        for (serif in listOf(
+            FontChoice.LITERATA,
+            FontChoice.EB_GARAMOND,
+            FontChoice.SOURCE_SERIF_4,
+            FontChoice.SPECTRAL,
+            FontChoice.ALEGREYA,
+        )) {
+            val built = ScriptureAnnotatedBuilder.buildBlockText(
+                block = block, segments = emptyList(), segmentCountByVerse = emptyMap(),
+                inlineSpans = spans, highlights = emptyList(), palette = BsbPalettes.WarmCream,
+                fontChoice = serif, redLetterEnabled = true,
+                showVerseNumbers = false, activeSelection = null, arrivalHighlightVerse = null,
+            )
+            val serifTail = built.annotated.spanStyles.firstOrNull {
+                it.item.fontFeatureSettings == "c2sc, kern, liga"
+            }
+            assertTrue("Expected ${serif.name} 'c2sc, kern, liga' on 'ORD'", serifTail != null)
+            assertEquals("ORD", built.annotated.text.substring(serifTail!!.start, serifTail.end))
         }
-        assertTrue("Expected EB Garamond 'c2sc, kern, liga' on 'ORD'", garTail != null)
-        assertEquals("ORD", garamond.annotated.text.substring(garTail!!.start, garTail.end))
     }
 
     @Test
@@ -235,23 +249,9 @@ class EditorialTypographyAndSearchTest {
                 isContinuationSlice = false,
                 charSliceStart = 0,
                 chapterNumeralStyle = ChapterNumeralStyle.DROP,
-                allowDropNumerals = true,
             ),
         )
-        // Multi-chapter non-Psalm book degrades to MARGIN numeral in Large-Print mode or mid-sentence continuations
-        assertEquals(
-            ChapterMarkerMode.MARGIN_NUMERAL,
-            resolveChapterNumeralMode(
-                bookCode = "GEN",
-                chapterCount = 50,
-                continuesFromPrevChapter = false,
-                isFirstContentBlockOfChapter = true,
-                isContinuationSlice = false,
-                charSliceStart = 0,
-                chapterNumeralStyle = ChapterNumeralStyle.DROP,
-                allowDropNumerals = false,
-            ),
-        )
+        // Multi-chapter non-Psalm book falls back to MARGIN numeral on mid-sentence continuations
         assertEquals(
             ChapterMarkerMode.MARGIN_NUMERAL,
             resolveChapterNumeralMode(
@@ -262,7 +262,6 @@ class EditorialTypographyAndSearchTest {
                 isContinuationSlice = false,
                 charSliceStart = 0,
                 chapterNumeralStyle = ChapterNumeralStyle.DROP,
-                allowDropNumerals = true,
             ),
         )
         // MARGIN style -> margin numeral (never drop numeral)
@@ -276,7 +275,6 @@ class EditorialTypographyAndSearchTest {
                 isContinuationSlice = false,
                 charSliceStart = 0,
                 chapterNumeralStyle = ChapterNumeralStyle.MARGIN,
-                allowDropNumerals = true,
             ),
         )
         // Single-chapter books omit chapter numerals entirely
@@ -290,36 +288,35 @@ class EditorialTypographyAndSearchTest {
                 isContinuationSlice = false,
                 charSliceStart = 0,
                 chapterNumeralStyle = ChapterNumeralStyle.DROP,
-                allowDropNumerals = true,
             ),
         )
-        // Psalms NEVER use drop numerals or margin numerals in any style
-        assertEquals(
-            ChapterMarkerMode.NONE,
-            resolveChapterNumeralMode(
-                bookCode = "PSA",
-                chapterCount = 150,
-                continuesFromPrevChapter = false,
-                isFirstContentBlockOfChapter = true,
-                isContinuationSlice = false,
-                charSliceStart = 0,
-                chapterNumeralStyle = ChapterNumeralStyle.DROP,
-                allowDropNumerals = true,
-            ),
-        )
-        assertEquals(
-            ChapterMarkerMode.NONE,
-            resolveChapterNumeralMode(
-                bookCode = "PSA",
-                chapterCount = 150,
-                continuesFromPrevChapter = false,
-                isFirstContentBlockOfChapter = true,
-                isContinuationSlice = false,
-                charSliceStart = 0,
-                chapterNumeralStyle = ChapterNumeralStyle.MARGIN,
-                allowDropNumerals = true,
-            ),
-        )
+        // Poetry & Wisdom books NEVER use drop numerals or margin numerals in any style
+        for (poetryCode in listOf("JOB", "PSA", "PRO", "ECC", "SNG")) {
+            assertEquals(
+                ChapterMarkerMode.NONE,
+                resolveChapterNumeralMode(
+                    bookCode = poetryCode,
+                    chapterCount = 42,
+                    continuesFromPrevChapter = false,
+                    isFirstContentBlockOfChapter = true,
+                    isContinuationSlice = false,
+                    charSliceStart = 0,
+                    chapterNumeralStyle = ChapterNumeralStyle.DROP,
+                ),
+            )
+            assertEquals(
+                ChapterMarkerMode.NONE,
+                resolveChapterNumeralMode(
+                    bookCode = poetryCode,
+                    chapterCount = 42,
+                    continuesFromPrevChapter = false,
+                    isFirstContentBlockOfChapter = true,
+                    isContinuationSlice = false,
+                    charSliceStart = 0,
+                    chapterNumeralStyle = ChapterNumeralStyle.MARGIN,
+                ),
+            )
+        }
     }
 
     @Test
@@ -327,6 +324,10 @@ class EditorialTypographyAndSearchTest {
         assertEquals("PSALM 1", formatPsalmChapterHeadingText(1))
         assertEquals("PSALM 96", formatPsalmChapterHeadingText(96))
         assertEquals("PSALM 150", formatPsalmChapterHeadingText(150))
+        assertEquals("CHAPTER 1", formatPsalmChapterHeadingText(1, "JOB"))
+        assertEquals("CHAPTER 3", formatPsalmChapterHeadingText(3, "PRO"))
+        assertEquals("CHAPTER 12", formatPsalmChapterHeadingText(12, "ECC"))
+        assertEquals("CHAPTER 8", formatPsalmChapterHeadingText(8, "SNG"))
 
         fun blk(id: Int, ch: Int, style: String, text: String, sv: Int? = 1, heading: Int = if (style == "s1") 1 else 0) =
             BlockEntity(
@@ -359,8 +360,21 @@ class EditorialTypographyAndSearchTest {
             blk(34, 119, "q1", "Blessed are those whose way is blameless,", sv = 1),
         )
 
-        // Non-Psalm books never emit Psalm small-caps headings
+        // Non-poetry books never emit small-caps chapter headings
         assertTrue(psalmHeadingBlockIdsByChapter(genBook, allBlocks).isEmpty())
+
+        // Other Poetry & Wisdom books also emit small-caps chapter headings
+        for (poetryCode in listOf("JOB", "PRO", "ECC", "SNG")) {
+            val poetryBook = book(poetryCode, poetryCode, genre = "Poetry & Wisdom").copy(chapterCount = 10)
+            val poetryBlocks = listOf(
+                blk(1, 1, "s1", "Heading", sv = 1),
+                blk(2, 1, "q1", "First line", sv = 1),
+                blk(3, 3, "p", "Chapter three opening", sv = 1),
+            )
+            val map = psalmHeadingBlockIdsByChapter(poetryBook, poetryBlocks.filter { it.isHeading == 0 })
+            assertEquals(2, map[1])
+            assertEquals(3, map[3])
+        }
 
         // With section headings hidden (default): heading attaches after BOOK II / Psalms 42-72,
         // above Psalm 42's superscription, Psalm 96's q1, and Psalm 119's א acrostic
@@ -402,5 +416,100 @@ class EditorialTypographyAndSearchTest {
             val ratio = contrastRatio(p.onInkAccent, p.ink)
             assertTrue("Expected >= 7.0:1 WCAG AAA contrast for ${theme.name} onInkAccent on ink, got $ratio", ratio >= 7.0f)
         }
+    }
+
+    @Test
+    fun largePrintAndFontScaleCapListAndPoetryIndentationProportionally() {
+        fun metricsFor(fontSizeSp: Float, fontScale: Float = 1f, colWidthDp: Float = 280.4f): ReaderTypographyMetrics {
+            val eff = fontSizeSp * fontScale
+            val lineH = fontSizeSp * 1.58f
+            return ReaderTypographyMetrics(
+                fontSizeSp = fontSizeSp,
+                effectiveSp = eff,
+                lineHeightSp = lineH,
+                baselineStepDp = (lineH * fontScale).dp,
+                isLargePrintMode = eff >= 24f,
+                allowJustification = eff < 24f,
+                allowTwoPageSpread = false,
+                maxMeasureDp = 560.dp,
+                actualColumnTextWidthDp = colWidthDp.dp,
+            )
+        }
+
+        val li1Block = BlockEntity(
+            id = 7611, bookId = 11, chapterNumber = 4, blockIndex = 106, style = "li1",
+            text = "Elihoreph and Ahijah, the sons of Shisha, were secretaries;",
+            startVerse = 3, endVerse = 3, continuesFromPrevChapter = 0,
+            isHeading = 0, isParallelRef = 0, hasFootnotes = 1, hasCrossRefs = 1,
+        )
+
+        // 1. Default 17.5 sp keeps exact classic 1:1 em indentation
+        val defaultM = metricsFor(17.5f)
+        assertEquals(17.5f, computeIndentUnitDp(defaultM), 0.01f)
+        val defaultExtra = computeBlockExtraStartIndentDp("li1", defaultM, hasLeadWrap = false)
+        val defaultStyle = buildScriptureBlockTextStyle(
+            block = li1Block, prevBlock = null, isFirstContentBlockOfChapter = false,
+            isContinuationSlice = false, hasLeadWrap = false,
+            settings = ReaderSettings(fontSizeSp = 17.5f), metrics = defaultM,
+        )
+        assertEquals(17.5f * 0.55f, defaultExtra, 0.01f)
+        assertEquals(17.5f * 0.85f, defaultStyle.textIndent!!.restLine.value, 0.01f)
+
+        // 2. Large print (34 sp and 38 sp on 280.4 dp portrait column) caps total li1 indent under 10% of column
+        val large34 = metricsFor(34f)
+        val large38 = metricsFor(38f)
+        val extra34 = computeBlockExtraStartIndentDp("li1", large34, hasLeadWrap = false)
+        val style34 = buildScriptureBlockTextStyle(
+            block = li1Block, prevBlock = null, isFirstContentBlockOfChapter = false,
+            isContinuationSlice = false, hasLeadWrap = false,
+            settings = ReaderSettings(fontSizeSp = 34f), metrics = large34,
+        )
+        val total34Dp = extra34 + style34.textIndent!!.restLine.value * large34.effectiveFontScale
+        assertTrue("Expected total li1 indent at 34sp ($total34Dp dp) <= 28 dp", total34Dp <= 28f)
+        assertTrue("Expected total li1 indent at 34sp ($total34Dp dp) < 10% of column", total34Dp / 280.4f < 0.10f)
+        assertEquals(computeIndentUnitDp(large34), computeIndentUnitDp(large38), 0.01f)
+
+        // 3. System fontScale = 1.5x does NOT double-scale TextIndent.restLine in rendered dp
+        val scaledM = metricsFor(fontSizeSp = 24f, fontScale = 1.5f)
+        val scaledExtra = computeBlockExtraStartIndentDp("li1", scaledM, hasLeadWrap = false)
+        val scaledStyle = buildScriptureBlockTextStyle(
+            block = li1Block, prevBlock = null, isFirstContentBlockOfChapter = false,
+            isContinuationSlice = false, hasLeadWrap = false,
+            settings = ReaderSettings(fontSizeSp = 24f), metrics = scaledM,
+        )
+        val renderedRestDp = scaledStyle.textIndent!!.restLine.value * scaledM.effectiveFontScale
+        assertEquals(computeIndentUnitDp(scaledM) * 0.85f, renderedRestDp, 0.05f)
+        assertEquals(total34Dp, scaledExtra + renderedRestDp, 0.05f)
+
+        // 4. Narrow column (wide margins) tightens indent further proportionally to column width
+        val narrowM = metricsFor(fontSizeSp = 34f, colWidthDp = 150f)
+        val narrowExtra = computeBlockExtraStartIndentDp("li1", narrowM, hasLeadWrap = false)
+        val narrowStyle = buildScriptureBlockTextStyle(
+            block = li1Block, prevBlock = null, isFirstContentBlockOfChapter = false,
+            isContinuationSlice = false, hasLeadWrap = false,
+            settings = ReaderSettings(fontSizeSp = 34f), metrics = narrowM,
+        )
+        val narrowTotalDp = narrowExtra + narrowStyle.textIndent!!.restLine.value
+        assertTrue("Expected narrow-column li1 total indent ($narrowTotalDp dp) < 16 dp", narrowTotalDp < 16f)
+
+        // 5. Poetry (q1/q2) uses flush-left q1 + clean two-stop hierarchy at both default and max 38sp
+        val q1Block = li1Block.copy(id = 7612, style = "q1")
+        val q2Block = li1Block.copy(id = 7613, style = "q2")
+        assertEquals(0f, computeBlockExtraStartIndentDp("q1", large38, hasLeadWrap = false), 0.01f)
+        assertEquals(0f, computeBlockExtraStartIndentDp("q2", large38, hasLeadWrap = false), 0.01f)
+        val q1Style38 = buildScriptureBlockTextStyle(
+            block = q1Block, prevBlock = null, isFirstContentBlockOfChapter = false,
+            isContinuationSlice = false, hasLeadWrap = false,
+            settings = ReaderSettings(fontSizeSp = 38f), metrics = large38,
+        )
+        val q2Style38 = buildScriptureBlockTextStyle(
+            block = q2Block, prevBlock = null, isFirstContentBlockOfChapter = false,
+            isContinuationSlice = false, hasLeadWrap = false,
+            settings = ReaderSettings(fontSizeSp = 38f), metrics = large38,
+        )
+        assertEquals(0f, q1Style38.textIndent!!.firstLine.value, 0.01f)
+        assertEquals(q1Style38.textIndent!!.restLine.value, q2Style38.textIndent!!.firstLine.value, 0.01f)
+        assertEquals(q2Style38.textIndent!!.firstLine.value * 1.50f, q2Style38.textIndent!!.restLine.value, 0.01f)
+        assertEquals(28f, q2Style38.textIndent!!.firstLine.value, 0.01f)
     }
 }

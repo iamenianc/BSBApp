@@ -47,7 +47,7 @@ Because parsing ~7 MB of XML and indexing 31,086 verses on a mobile device at fi
 
 ### Separate User Store (`user.db` & DataStore)
 - **`user.db` (Room v3 + `BundledSQLiteDriver`):** Word-anchored Highlights, collapsible Margin Notes, Bookmarks, Reading History, and per-book Reading Progress (`book_progress`) keyed by canonical `BBCCCVVV` integer `verse_id`s (legacy `ribbons` table removed in v3), with atomic `@Transaction` lossless JSON backup/restore (`BsbBackupArchive` v3, including `ReaderSettingsSnapshot`) and human-readable Markdown export.
-- **Preferences DataStore:** Stores typography (font family: Literata / EB Garamond / Atkinson Hyperlegible, font size, line height, margins, justification), reading theme (Archival Cream / Muted Stone / Soft Charcoal / AMOLED Night / High-Contrast Paper & Night, plus optional system Light/Dark mapping), reading mode (Continuous Scroll / Paginated Pages), page-turn tap mode (Left-Right / Swipe Only / One-Handed), volume-key page turning, chapter numeral style (Margin / Drop), E-Ink instant-cut mode, keep-screen-awake & brightness override, red-letter toggle, verse-number & heading toggles (off by default), canonical order, copy format, picker preferences, and last-read location (`blockId`, `blockScrollFraction`, `charOffset`).
+- **Preferences DataStore:** Stores typography (font family: Literata / EB Garamond / Source Serif 4 / Spectral / Alegreya / Atkinson Hyperlegible, font size, line height, margins, justification), reading theme (Archival Cream / Muted Stone / Soft Charcoal / AMOLED Night / High-Contrast Paper & Night, plus optional system Light/Dark mapping), reading mode (Continuous Scroll / Paginated Pages), page-turn tap mode (Left-Right / Swipe Only / One-Handed), volume-key page turning, chapter numeral style (Margin / Drop), E-Ink instant-cut mode, keep-screen-awake & brightness override, red-letter toggle, verse-number & heading toggles (off by default), canonical order, copy format, picker preferences, and last-read location (`blockId`, `blockScrollFraction`, `charOffset`).
 
 ---
 
@@ -73,7 +73,7 @@ BSBApp/
         │   ├── assets/
         │   │   ├── bsb.db.gzip         # Pre-built offline scripture database (gzip-9)
         │   │   └── licenses/           # SIL OFL font license texts
-        │   ├── res/font/               # Bundled variable fonts (Literata, EB Garamond, Atkinson Next, Frank Ruhl Libre)
+        │   ├── res/font/               # Bundled fonts (Literata, EB Garamond, Source Serif 4, Spectral, Alegreya, Atkinson Next, Frank Ruhl Libre)
         │   └── java/com/bsbapp/
         │       ├── data/
         │       │   ├── bible/          # Direct BundledSQLiteDriver store (BibleSqliteStore) & entities (VerseId)
@@ -83,7 +83,7 @@ BSBApp/
         │       ├── di/                 # Koin module (AppModules)
         │       └── ui/
         │           ├── navigation/     # Navigation 3 routes (AppRoutes)
-        │           ├── reader/         # ReaderScreen, BookPaginator, ParagraphBlockView, ScriptureAnnotatedBuilder, ReaderOverlays, ReaderViewModel
+        │           ├── reader/         # ReaderScreen, Scroll/Paginated canvases, BookPaginator & measurers, ParagraphBlockView & typography/headers/geometry, Editorial controls/chrome/sheets, ReaderViewModel & domain controllers
         │           ├── picker/         # Book/chapter/verse selector & quick reference jump
         │           ├── search/         # Offline FTS5 & case-sensitive search screen
         │           ├── library/        # Study Archive (notes, highlights, bookmarks, recent passages)

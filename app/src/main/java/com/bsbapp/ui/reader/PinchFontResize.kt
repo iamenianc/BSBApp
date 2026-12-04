@@ -283,9 +283,9 @@ internal fun PinchFontSizeHud(
         }
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .background(palette.surface)
-                .border(1.dp, palette.inkMuted.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                .border(1.dp, palette.inkMuted.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
                 .padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
