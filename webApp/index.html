@@ -9,6 +9,32 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%238A3B2C'/%3E%3Crect x='4' y='4' width='24' height='24' fill='none' stroke='%23F6F1E6' stroke-width='1.5'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='Georgia,serif' font-size='14' fill='%23F6F1E6'%3EB%3C/text%3E%3C/svg%3E" />
     <link rel="manifest" href="./manifest.json" />
     <link rel="stylesheet" href="./fonts/fonts.css" />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('bsbapp_web_archive_v1');
+          if (!raw) return;
+          var s = JSON.parse(raw).settings || {};
+          var darkSys = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var theme = s.followSystemTheme ? (darkSys ? s.preferredDarkTheme : s.preferredLightTheme) : s.theme;
+          var desks = {
+            WARM_CREAM: ['#E6DDD0', false],
+            MUTED_STONE: ['#D9D5CB', false],
+            SAGE_GREEN: ['#D3DDD0', false],
+            SOFT_CHARCOAL: ['#121110', true],
+            DARK_BLUE: ['#0B1017', true],
+            AMOLED_DARK: ['#000000', true],
+            HIGH_CONTRAST_LIGHT: ['#E8E4DA', false],
+            HIGH_CONTRAST_DARK: ['#000000', true]
+          };
+          var hit = desks[theme];
+          if (hit) {
+            document.documentElement.style.colorScheme = hit[1] ? 'dark' : 'light';
+            document.documentElement.style.backgroundColor = hit[0];
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -208,11 +208,17 @@ export type SearchScopeFilter = 'ALL' | 'OT' | 'NT' | 'CURRENT_BOOK';
 export type HighlightColorKey = 'OCHRE' | 'SAGE' | 'SLATE' | 'ROSE';
 export type HighlightStyleKey = 'WASH' | 'UNDERLINE';
 
+export type ArchiveTab = 'HIGHLIGHTS' | 'NOTES' | 'BOOKMARKS' | 'HISTORY';
+export type TestamentFilter = 'ALL' | 'OT' | 'NT';
+
 export interface LastReadPosition {
   bookId: number;
   bookName: string;
   chapterNumber: number;
   verseNumber: number;
+  spreadIndex?: number;
+  portraitSide?: 'left' | 'right';
+  scrollRatio?: number;
 }
 
 export interface ReaderSettings {
@@ -235,6 +241,11 @@ export interface ReaderSettings {
   chapterNumeralStyle: ChapterNumeralStyle;
   parallaxEnabled: boolean;
   codexZoom: number;
+  ambientAtmosphere: boolean;
+  pageTurnAnimations: boolean;
+  pickerTestamentFilter: TestamentFilter;
+  searchScope: SearchScopeFilter;
+  archiveTab: ArchiveTab;
   lastRead: LastReadPosition;
 }
 
@@ -326,11 +337,19 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   chapterNumeralStyle: 'MARGIN',
   parallaxEnabled: true,
   codexZoom: 1.0,
+  ambientAtmosphere: true,
+  pageTurnAnimations: true,
+  pickerTestamentFilter: 'ALL',
+  searchScope: 'ALL',
+  archiveTab: 'HIGHLIGHTS',
   lastRead: {
     bookId: 1,
     bookName: 'Genesis',
     chapterNumber: 1,
     verseNumber: 1,
+    spreadIndex: 0,
+    portraitSide: 'left',
+    scrollRatio: 0,
   },
 };
 

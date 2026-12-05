@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { bibleRepo } from '../data/bibleRepository';
 import type {
+  ArchiveTab,
   BookEntity,
   CanonOrder,
   CopyFormat,
   ReaderSettings,
   SearchResultItem,
   SearchScopeFilter,
+  TestamentFilter,
   WebUserArchive,
 } from '../data/models';
 import { FONT_LIST, THEME_LIST } from '../theme/palettes';
@@ -93,11 +95,13 @@ interface BooksPickerPanelProps {
   currentBookId: number;
   currentChapter: number;
   canonOrder: CanonOrder;
+  testamentFilter: TestamentFilter;
   visitedChaptersByBook: Record<number, number[]>;
   hoveredCanon: CanonBookHover | null;
   selectedBookForChapters: BookEntity | null;
   onSelectBookForChapters: (book: BookEntity | null) => void;
   onChangeCanonOrder: (order: CanonOrder) => void;
+  onChangeTestamentFilter: (filter: TestamentFilter) => void;
   onSelectPassage: (bookId: number, chapter: number, verse?: number) => void;
   onQuickJump: (query: string) => void;
   onClose: () => void;
@@ -108,22 +112,23 @@ export function BooksPickerPanel({
   currentBookId,
   currentChapter,
   canonOrder,
+  testamentFilter,
   visitedChaptersByBook,
   hoveredCanon,
   selectedBookForChapters,
   onSelectBookForChapters,
   onChangeCanonOrder,
+  onChangeTestamentFilter,
   onSelectPassage,
   onQuickJump,
   onClose,
 }: BooksPickerPanelProps) {
   const [jumpQuery, setJumpQuery] = useState('');
-  const [filterTestament, setFilterTestament] = useState<'ALL' | 'OT' | 'NT'>('ALL');
 
   const filteredBooks = useMemo(() => {
-    if (filterTestament === 'ALL') return books;
-    return books.filter((b) => b.testament === filterTestament);
-  }, [books, filterTestament]);
+    if (testamentFilter === 'ALL') return books;
+    return books.filter((b) => b.testament === testamentFilter);
+  }, [books, testamentFilter]);
 
   const activeBook =
     selectedBookForChapters ?? books.find((b) => b.id === currentBookId) ?? books[0] ?? null;
@@ -173,8 +178,8 @@ export function BooksPickerPanel({
               <button
                 key={t}
                 type="button"
-                className={`editorial-btn editorial-btn--compact ${filterTestament === t ? 'is-active' : ''}`}
-                onClick={() => setFilterTestament(t)}
+                className={`editorial-btn editorial-btn--compact ${testamentFilter === t ? 'is-active' : ''}`}
+                onClick={() => onChangeTestamentFilter(t)}
               >
                 {t}
               </button>
@@ -257,6 +262,8 @@ interface SearchDialogProps {
   open: boolean;
   currentBookId: number;
   currentBookShortName: string;
+  scope: SearchScopeFilter;
+  onChangeScope: (scope: SearchScopeFilter) => void;
   onOpenResult: (bookId: number, chapter: number, verse: number) => void;
   onClose: () => void;
 }
@@ -265,11 +272,12 @@ export function SearchDialog({
   open,
   currentBookId,
   currentBookShortName,
+  scope,
+  onChangeScope,
   onOpenResult,
   onClose,
 }: SearchDialogProps) {
   const [query, setQuery] = useState('');
-  const [scope, setScope] = useState<SearchScopeFilter>('ALL');
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [searching, setSearching] = useState(false);
 
@@ -320,7 +328,7 @@ export function SearchDialog({
               key={key}
               type="button"
               className={`editorial-btn editorial-btn--compact ${scope === key ? 'is-active' : ''}`}
-              onClick={() => setScope(key)}
+              onClick={() => onChangeScope(key)}
             >
               {label}
             </button>
@@ -361,6 +369,8 @@ export function SearchDialog({
 interface ArchiveDialogProps {
   open: boolean;
   archive: WebUserArchive;
+  tab: ArchiveTab;
+  onChangeTab: (tab: ArchiveTab) => void;
   onJumpTo: (bookId: number, chapter: number, verse?: number) => void;
   onRemoveHighlight: (id: number) => void;
   onRemoveNote: (verseId: number) => void;
@@ -370,12 +380,13 @@ interface ArchiveDialogProps {
 export function ArchiveDialog({
   open,
   archive,
+  tab,
+  onChangeTab,
   onJumpTo,
   onRemoveHighlight,
   onRemoveNote,
   onClose,
 }: ArchiveDialogProps) {
-  const [tab, setTab] = useState<'HIGHLIGHTS' | 'NOTES' | 'BOOKMARKS' | 'HISTORY'>('HIGHLIGHTS');
 
   return (
     <ModalDialog open={open} title="Study Archive" onClose={onClose} wide>
@@ -394,7 +405,7 @@ export function ArchiveDialog({
             role="tab"
             aria-selected={tab === key}
             className={`editorial-btn editorial-btn--compact ${tab === key ? 'is-active' : ''}`}
-            onClick={() => setTab(key)}
+            onClick={() => onChangeTab(key)}
           >
             {label}
           </button>
@@ -545,7 +556,15 @@ export function DisplaySettingsDialog({
                 color: t.ink,
                 borderColor: settings.theme === t.theme ? t.accent : t.hairline,
               }}
-              onClick={() => onUpdate((s) => ({ ...s, theme: t.theme, followSystemTheme: false }))}
+              onClick={() =>
+                onUpdate((s) => ({
+                  ...s,
+                  theme: t.theme,
+                  followSystemTheme: false,
+                  preferredLightTheme: t.isDark ? s.preferredLightTheme : t.theme,
+                  preferredDarkTheme: t.isDark ? t.theme : s.preferredDarkTheme,
+                }))
+              }
             >
               <span className="theme-tile__dot" style={{ backgroundColor: t.accent }} />
               <span>{t.shortLabel}</span>
@@ -656,6 +675,24 @@ export function DisplaySettingsDialog({
             onChange={(e) => onUpdate((s) => ({ ...s, followSystemTheme: e.target.checked }))}
           />
           <span>Follow system light/dark appearance</span>
+        </label>
+
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={settings.ambientAtmosphere}
+            onChange={(e) => onUpdate((s) => ({ ...s, ambientAtmosphere: e.target.checked }))}
+          />
+          <span>Ambient paper shader &amp; lamp atmosphere</span>
+        </label>
+
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={settings.pageTurnAnimations}
+            onChange={(e) => onUpdate((s) => ({ ...s, pageTurnAnimations: e.target.checked }))}
+          />
+          <span>3D page-turn curl animations</span>
         </label>
       </div>
 

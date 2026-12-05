@@ -23,6 +23,7 @@ interface ScrollReaderProps {
   bookContent: BookContent;
   chapterNumber: number;
   targetVerse: number | null;
+  initialScrollRatio?: number;
   scrollNonce: number;
   settings: ReaderSettings;
   palette: BsbPalette;
@@ -61,6 +62,7 @@ export function ScrollReader({
   bookContent,
   chapterNumber,
   targetVerse,
+  initialScrollRatio = 0,
   scrollNonce,
   settings,
   palette,
@@ -88,6 +90,10 @@ export function ScrollReader({
   const [activeFootnote, setActiveFootnote] = useState<FootnoteEntity | null>(null);
   const [xrefPreviews, setXrefPreviews] = useState<CrossRefPreview[]>([]);
   const [highlightStyle, setHighlightStyle] = useState<HighlightStyleKey>(settings.lastHighlightStyle);
+
+  useEffect(() => {
+    setHighlightStyle(settings.lastHighlightStyle);
+  }, [settings.lastHighlightStyle]);
 
   const blocks = useMemo(
     () => bookContent.blocksForChapter(chapterNumber),
@@ -122,7 +128,7 @@ export function ScrollReader({
     return set;
   }, [archive.bookmarks, bookContent.book.id, chapterNumber]);
 
-  // Scroll to target verse or top on navigation
+  // Scroll to target verse, restored scroll ratio, or top on navigation
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
@@ -133,7 +139,16 @@ export function ScrollReader({
         return;
       }
     }
+    if (initialScrollRatio > 0.01) {
+      requestAnimationFrame(() => {
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTo({ top: Math.round(max * initialScrollRatio), behavior: 'auto' });
+      });
+      return;
+    }
     el.scrollTo({ top: 0, behavior: 'auto' });
+    // Only run on navigation changes, not live scroll updates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookContent.book.id, chapterNumber, targetVerse, scrollNonce]);
 
   // Load cross-references for active selection

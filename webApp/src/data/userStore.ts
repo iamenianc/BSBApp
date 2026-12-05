@@ -39,6 +39,30 @@ function normalizeArchive(raw: unknown): WebUserArchive {
         typeof rawSettings.codexZoom === 'number' && Number.isFinite(rawSettings.codexZoom)
           ? Math.max(0.85, Math.min(1.85, rawSettings.codexZoom))
           : DEFAULT_SETTINGS.codexZoom,
+      ambientAtmosphere:
+        typeof rawSettings.ambientAtmosphere === 'boolean'
+          ? rawSettings.ambientAtmosphere
+          : DEFAULT_SETTINGS.ambientAtmosphere,
+      pageTurnAnimations:
+        typeof rawSettings.pageTurnAnimations === 'boolean'
+          ? rawSettings.pageTurnAnimations
+          : DEFAULT_SETTINGS.pageTurnAnimations,
+      pickerTestamentFilter:
+        rawSettings.pickerTestamentFilter === 'OT' || rawSettings.pickerTestamentFilter === 'NT'
+          ? rawSettings.pickerTestamentFilter
+          : 'ALL',
+      searchScope:
+        rawSettings.searchScope === 'OT' ||
+        rawSettings.searchScope === 'NT' ||
+        rawSettings.searchScope === 'CURRENT_BOOK'
+          ? rawSettings.searchScope
+          : 'ALL',
+      archiveTab:
+        rawSettings.archiveTab === 'NOTES' ||
+        rawSettings.archiveTab === 'BOOKMARKS' ||
+        rawSettings.archiveTab === 'HISTORY'
+          ? rawSettings.archiveTab
+          : 'HIGHLIGHTS',
       lastRead: {
         ...DEFAULT_SETTINGS.lastRead,
         ...(rawSettings.lastRead ?? {}),
@@ -106,7 +130,15 @@ export function useUserArchive() {
         ...cur,
         settings: {
           ...cur.settings,
-          lastRead: { bookId, bookName, chapterNumber, verseNumber },
+          lastRead: {
+            bookId,
+            bookName,
+            chapterNumber,
+            verseNumber,
+            spreadIndex: 0,
+            portraitSide: 'left',
+            scrollRatio: 0,
+          },
         },
         history: nextHistory,
         visitedChaptersByBook: {
@@ -116,6 +148,22 @@ export function useUserArchive() {
       };
     });
   }, []);
+
+  const updateReadingPosition = useCallback(
+    (patch: { spreadIndex?: number; portraitSide?: 'left' | 'right'; scrollRatio?: number }) => {
+      setArchive((cur) => ({
+        ...cur,
+        settings: {
+          ...cur.settings,
+          lastRead: {
+            ...cur.settings.lastRead,
+            ...patch,
+          },
+        },
+      }));
+    },
+    [],
+  );
 
   const upsertHighlight = useCallback(
     (params: {
@@ -312,6 +360,7 @@ export function useUserArchive() {
     archive,
     updateSettings,
     recordVisit,
+    updateReadingPosition,
     upsertHighlight,
     removeHighlight,
     restoreHighlight,

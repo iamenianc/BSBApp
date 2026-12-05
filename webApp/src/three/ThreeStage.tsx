@@ -25,6 +25,8 @@ interface ThreeStageProps {
   visitedChaptersByBook: Record<number, number[]>;
   tiltEnabled: boolean;
   codexZoom?: number;
+  ambientAtmosphere?: boolean;
+  pageTurnAnimations?: boolean;
   portraitFocusSide?: 'left' | 'right';
   onCanonHover?: (hover: CanonBookHover | null) => void;
   onCanonSelect?: (book: BookEntity) => void;
@@ -41,6 +43,8 @@ export function ThreeStage({
   visitedChaptersByBook,
   tiltEnabled,
   codexZoom = 1.0,
+  ambientAtmosphere = true,
+  pageTurnAnimations = true,
   portraitFocusSide = 'left',
   onCanonHover,
   onCanonSelect,
@@ -92,6 +96,14 @@ export function ThreeStage({
   useEffect(() => {
     sceneRef.current?.setCodexZoom(codexZoom);
   }, [codexZoom]);
+
+  useEffect(() => {
+    sceneRef.current?.setAmbientAtmosphere(ambientAtmosphere);
+  }, [ambientAtmosphere]);
+
+  useEffect(() => {
+    sceneRef.current?.setPageTurnAnimations(pageTurnAnimations);
+  }, [pageTurnAnimations]);
 
   useEffect(() => {
     if (spreadTextures) {

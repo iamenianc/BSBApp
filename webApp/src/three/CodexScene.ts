@@ -179,10 +179,14 @@ export class CodexScene {
   private camLookTarget = new THREE.Vector3(0, 0, 0);
   private scrollFactor = 0;
   private readingTiltEnabled = true;
+  private ambientAtmosphere = true;
+  private pageTurnAnimations = true;
   private portraitFocusSide: 'left' | 'right' = 'left';
   private codexZoom = 1.0;
   private codexPanX = 0;
   private codexPanY = 0;
+  private canonPanX = 0;
+  private canonTouchStartX: number | null = null;
 
   // Texture tracking for clean disposal
   private managedTextures: THREE.Texture[] = [];
@@ -426,6 +430,9 @@ export class CodexScene {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('click', this.handleCanvasClick);
+    this.renderer.domElement.addEventListener('touchstart', this.handleCanonTouchStart, { passive: true });
+    this.renderer.domElement.addEventListener('touchmove', this.handleCanonTouchMove, { passive: true });
+    this.renderer.domElement.addEventListener('touchend', this.handleCanonTouchEnd, { passive: true });
 
     this.animate();
   }
@@ -492,7 +499,7 @@ export class CodexScene {
     underRightCanvas: HTMLCanvasElement,
     onComplete: (dir: 1 | -1) => void,
   ): void {
-    if (this.reducedMotion) {
+    if (this.reducedMotion || !this.pageTurnAnimations) {
       onComplete(direction);
       return;
     }
@@ -530,6 +537,16 @@ export class CodexScene {
 
   public setReadingTiltEnabled(enabled: boolean): void {
     this.readingTiltEnabled = enabled;
+  }
+
+  public setAmbientAtmosphere(enabled: boolean): void {
+    this.ambientAtmosphere = enabled;
+    this.motesPoints.visible = enabled;
+    this.backdropMesh.visible = enabled;
+  }
+
+  public setPageTurnAnimations(enabled: boolean): void {
+    this.pageTurnAnimations = enabled;
   }
 
   public setPortraitFocusSide(side: 'left' | 'right'): void {
@@ -783,9 +800,16 @@ export class CodexScene {
         this.camLookTarget.set(this.codexPanX, -0.12 + this.codexPanY, 0);
       }
     } else if (this.mode === 'CANON') {
-      const baseZ = aspect < 1.0 ? 11.2 : aspect < 1.35 ? 8.2 : 7.25;
-      this.camPosTarget.set(0, 0.14, baseZ);
-      this.camLookTarget.set(0, 0.04, 0);
+      if (aspect < 1.0) {
+        // Portrait mobile: center OT + NT shelves cleanly in the upper half above the drawer, pan-able horizontally
+        const baseZ = 10.6;
+        this.camPosTarget.set(this.canonPanX, 0.36, baseZ);
+        this.camLookTarget.set(this.canonPanX, 0.22, 0);
+      } else {
+        const baseZ = aspect < 1.35 ? 8.2 : 7.25;
+        this.camPosTarget.set(0, 0.14, baseZ);
+        this.camLookTarget.set(0, 0.04, 0);
+      }
     } else {
       this.camPosTarget.set(0, 0, 5.5);
       this.camLookTarget.set(0, 0, -2);
@@ -862,6 +886,23 @@ export class CodexScene {
     }
   };
 
+  private handleCanonTouchStart = (e: TouchEvent): void => {
+    if (this.mode !== 'CANON' || e.touches.length !== 1) return;
+    this.canonTouchStartX = e.touches[0].clientX;
+  };
+
+  private handleCanonTouchMove = (e: TouchEvent): void => {
+    if (this.mode !== 'CANON' || e.touches.length !== 1 || this.canonTouchStartX == null) return;
+    const dx = e.touches[0].clientX - this.canonTouchStartX;
+    this.canonTouchStartX = e.touches[0].clientX;
+    this.canonPanX = Math.max(-2.1, Math.min(2.1, this.canonPanX - dx * 0.012));
+    this.updateCameraTargets();
+  };
+
+  private handleCanonTouchEnd = (): void => {
+    this.canonTouchStartX = null;
+  };
+
   private handleCanvasClick = (e: MouseEvent): void => {
     if (this.mode === 'CANON' && this.canonBookMeshes.length > 0) {
       // Always raycast on click/tap so mobile touch works without a preceding hover event
@@ -897,7 +938,7 @@ export class CodexScene {
     this.camera.lookAt(this.camLookCurrent);
 
     // Subtle floating dust motes
-    if (!this.reducedMotion && this.motesMat.opacity > 0.01) {
+    if (!this.reducedMotion && this.ambientAtmosphere && this.motesMat.opacity > 0.01) {
       this.motesPoints.rotation.y = Math.sin(t * 0.08) * 0.05;
       this.motesPoints.position.y = Math.sin(t * 0.25) * 0.06 - this.scrollFactor * 0.12;
     }
@@ -937,6 +978,9 @@ export class CodexScene {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('click', this.handleCanvasClick);
+    this.renderer.domElement.removeEventListener('touchstart', this.handleCanonTouchStart);
+    this.renderer.domElement.removeEventListener('touchmove', this.handleCanonTouchMove);
+    this.renderer.domElement.removeEventListener('touchend', this.handleCanonTouchEnd);
 
     for (const item of this.canonBookMeshes) {
       item.mesh.geometry.dispose();

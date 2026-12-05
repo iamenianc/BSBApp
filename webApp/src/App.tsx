@@ -57,6 +57,7 @@ export function App() {
     archive,
     updateSettings,
     recordVisit,
+    updateReadingPosition,
     upsertHighlight,
     removeHighlight,
     restoreHighlight,
@@ -124,10 +125,13 @@ export function App() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // Reader interaction state
+  // Reader interaction state (restored from persisted lastRead)
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
-  const [spreadIndex, setSpreadIndex] = useState(0);
-  const [portraitSide, setPortraitSide] = useState<'left' | 'right'>('left');
+  const [spreadIndex, setSpreadIndex] = useState(() => settings.lastRead.spreadIndex ?? 0);
+  const [portraitSide, setPortraitSide] = useState<'left' | 'right'>(
+    () => settings.lastRead.portraitSide ?? 'left',
+  );
+  const scrollSaveTimerRef = useRef<number | null>(null);
   const [isPortrait, setIsPortrait] = useState(() => window.innerWidth / Math.max(1, window.innerHeight) < 0.85);
   useEffect(() => {
     const onResize = () => setIsPortrait(window.innerWidth / Math.max(1, window.innerHeight) < 0.85);
@@ -213,7 +217,10 @@ export function App() {
         setBookContent(loaded);
         setCurrentChapter(Math.max(1, Math.min(startChapter, loaded.book.chapterCount)));
         setTargetVerse(startVerse);
-        setSpreadIndex(0);
+        if (hash) {
+          setSpreadIndex(0);
+          setPortraitSide('left');
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -399,6 +406,12 @@ export function App() {
       stepChapter(-1);
     }
   }, [isPortrait, portraitSide, clampedSpreadIdx, renderSpreadCanvases, stepChapter]);
+
+  // Persist exact Codex spread & portrait page side whenever user turns pages
+  useEffect(() => {
+    if (loading) return;
+    updateReadingPosition({ spreadIndex, portraitSide });
+  }, [loading, spreadIndex, portraitSide, updateReadingPosition]);
 
   // Overall progress through the 66-book Bible (drives 3D left/right page stack thickness)
   const bookProgress = useMemo(() => {
@@ -726,6 +739,8 @@ export function App() {
         visitedChaptersByBook={archive.visitedChaptersByBook}
         tiltEnabled={settings.parallaxEnabled}
         codexZoom={settings.codexZoom}
+        ambientAtmosphere={settings.ambientAtmosphere}
+        pageTurnAnimations={settings.pageTurnAnimations}
         portraitFocusSide={portraitSide}
         onCanonHover={setHoveredCanon}
         onCanonSelect={(book) => setSelectedBookForChapters(book)}
@@ -833,11 +848,13 @@ export function App() {
             currentBookId={bookContent?.book.id ?? 1}
             currentChapter={currentChapter}
             canonOrder={settings.canonOrder}
+            testamentFilter={settings.pickerTestamentFilter}
             visitedChaptersByBook={archive.visitedChaptersByBook}
             hoveredCanon={hoveredCanon}
             selectedBookForChapters={selectedBookForChapters}
             onSelectBookForChapters={setSelectedBookForChapters}
             onChangeCanonOrder={(order) => updateSettings((s) => ({ ...s, canonOrder: order }))}
+            onChangeTestamentFilter={(f) => updateSettings((s) => ({ ...s, pickerTestamentFilter: f }))}
             onSelectPassage={(bId, ch, v) => navigateTo(bId, ch, v, true)}
             onQuickJump={async (q) => {
               const parsed = await bibleRepo.parseReference(q);
@@ -876,6 +893,7 @@ export function App() {
             bookContent={bookContent}
             chapterNumber={currentChapter}
             targetVerse={targetVerse}
+            initialScrollRatio={settings.lastRead.scrollRatio ?? 0}
             scrollNonce={scrollNonce}
             settings={settings}
             palette={palette}
@@ -915,7 +933,13 @@ export function App() {
             onPrevChapter={() => stepChapter(-1)}
             onNextChapter={() => stepChapter(1)}
             onJumpTo={(bId, ch, v) => navigateTo(bId, ch, v, true)}
-            onScrollProgress={(ratio) => stageRef.current?.setScrollFactor(ratio)}
+            onScrollProgress={(ratio) => {
+              stageRef.current?.setScrollFactor(ratio);
+              if (scrollSaveTimerRef.current != null) window.clearTimeout(scrollSaveTimerRef.current);
+              scrollSaveTimerRef.current = window.setTimeout(() => {
+                updateReadingPosition({ scrollRatio: Number(ratio.toFixed(3)) });
+              }, 220);
+            }}
             onAdjustFontSize={stepFontSize}
           />
         )}
@@ -926,6 +950,8 @@ export function App() {
         open={searchOpen}
         currentBookId={bookContent?.book.id ?? 1}
         currentBookShortName={bookContent?.book.shortName ?? 'Book'}
+        scope={settings.searchScope}
+        onChangeScope={(scope) => updateSettings((s) => ({ ...s, searchScope: scope }))}
         onOpenResult={(bId, ch, v) => {
           updateSettings((s) => ({ ...s, readingMode: 'SCROLL' }));
           navigateTo(bId, ch, v, true);
@@ -936,6 +962,8 @@ export function App() {
       <ArchiveDialog
         open={archiveOpen}
         archive={archive}
+        tab={settings.archiveTab}
+        onChangeTab={(archiveTab) => updateSettings((s) => ({ ...s, archiveTab }))}
         onJumpTo={(bId, ch, v) => navigateTo(bId, ch, v, true)}
         onRemoveHighlight={(id) => {
           const removed = removeHighlight(id);
