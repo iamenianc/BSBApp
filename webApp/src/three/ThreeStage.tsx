@@ -22,6 +22,7 @@ interface ThreeStageProps {
   currentBookId: number;
   visitedChaptersByBook: Record<number, number[]>;
   tiltEnabled: boolean;
+  portraitFocusSide?: 'left' | 'right';
   onCanonHover?: (hover: CanonBookHover | null) => void;
   onCanonSelect?: (book: BookEntity) => void;
   stageRef?: React.MutableRefObject<ThreeStageHandle | null>;
@@ -36,6 +37,7 @@ export function ThreeStage({
   currentBookId,
   visitedChaptersByBook,
   tiltEnabled,
+  portraitFocusSide = 'left',
   onCanonHover,
   onCanonSelect,
   stageRef,
@@ -76,6 +78,10 @@ export function ThreeStage({
   useEffect(() => {
     sceneRef.current?.setReadingTiltEnabled(tiltEnabled);
   }, [tiltEnabled]);
+
+  useEffect(() => {
+    sceneRef.current?.setPortraitFocusSide(portraitFocusSide);
+  }, [portraitFocusSide]);
 
   useEffect(() => {
     if (spreadTextures) {

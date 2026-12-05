@@ -391,9 +391,11 @@ export function ScrollReader({
             <h1 className="book-masthead__title">
               {(bookContent.book.mt1 || bookContent.book.name).toUpperCase()}
             </h1>
-            {bookContent.book.mt2 && (
-              <p className="book-masthead__sub">{bookContent.book.mt2}</p>
-            )}
+            {bookContent.book.mt2 &&
+              bookContent.book.mt2.toLowerCase() !==
+                (bookContent.book.mt1 || bookContent.book.name).toLowerCase() && (
+                <p className="book-masthead__sub">{bookContent.book.mt2}</p>
+              )}
             <div className="book-masthead__rule" />
           </header>
         )}

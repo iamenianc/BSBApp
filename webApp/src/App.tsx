@@ -128,6 +128,13 @@ export function App() {
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
   const [tiltEnabled, setTiltEnabled] = useState(true);
   const [spreadIndex, setSpreadIndex] = useState(0);
+  const [portraitSide, setPortraitSide] = useState<'left' | 'right'>('left');
+  const [isPortrait, setIsPortrait] = useState(() => window.innerWidth / Math.max(1, window.innerHeight) < 0.85);
+  useEffect(() => {
+    const onResize = () => setIsPortrait(window.innerWidth / Math.max(1, window.innerHeight) < 0.85);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<UndoAction | null>(null);
 
@@ -245,6 +252,7 @@ export function App() {
       setCurrentChapter(clampedCh);
       setTargetVerse(resolvedVerse);
       setSpreadIndex(0);
+      setPortraitSide('left');
       setScrollNonce((n) => n + 1);
       recordVisit(loaded.book.id, loaded.book.name, clampedCh, resolvedVerse ?? 1);
     },
@@ -313,6 +321,10 @@ export function App() {
   }, [codexPages.length, clampedSpreadIdx, spreadCount, renderSpreadCanvases]);
 
   const handleNextSpread = useCallback(() => {
+    if (isPortrait && portraitSide === 'left' && codexPages[clampedSpreadIdx * 2 + 1]) {
+      setPortraitSide('right');
+      return;
+    }
     if (clampedSpreadIdx + 1 < spreadCount) {
       const cur = renderSpreadCanvases(clampedSpreadIdx);
       const next = renderSpreadCanvases(clampedSpreadIdx + 1);
@@ -323,17 +335,25 @@ export function App() {
           next.left,
           cur.left,
           next.right,
-          () => setSpreadIndex((i) => Math.min(spreadCount - 1, i + 1)),
+          () => {
+            setSpreadIndex((i) => Math.min(spreadCount - 1, i + 1));
+            setPortraitSide('left');
+          },
         );
       } else {
         setSpreadIndex((i) => Math.min(spreadCount - 1, i + 1));
+        setPortraitSide('left');
       }
     } else {
       stepChapter(1);
     }
-  }, [clampedSpreadIdx, spreadCount, renderSpreadCanvases, stepChapter]);
+  }, [isPortrait, portraitSide, codexPages, clampedSpreadIdx, spreadCount, renderSpreadCanvases, stepChapter]);
 
   const handlePrevSpread = useCallback(() => {
+    if (isPortrait && portraitSide === 'right') {
+      setPortraitSide('left');
+      return;
+    }
     if (clampedSpreadIdx > 0) {
       const cur = renderSpreadCanvases(clampedSpreadIdx);
       const prev = renderSpreadCanvases(clampedSpreadIdx - 1);
@@ -344,15 +364,19 @@ export function App() {
           cur.left,
           prev.left,
           cur.right,
-          () => setSpreadIndex((i) => Math.max(0, i - 1)),
+          () => {
+            setSpreadIndex((i) => Math.max(0, i - 1));
+            setPortraitSide(isPortrait ? 'right' : 'left');
+          },
         );
       } else {
         setSpreadIndex((i) => Math.max(0, i - 1));
+        setPortraitSide(isPortrait ? 'right' : 'left');
       }
     } else {
       stepChapter(-1);
     }
-  }, [clampedSpreadIdx, renderSpreadCanvases, stepChapter]);
+  }, [isPortrait, portraitSide, clampedSpreadIdx, renderSpreadCanvases, stepChapter]);
 
   // Overall progress through the 66-book Bible (drives 3D left/right page stack thickness)
   const bookProgress = useMemo(() => {
@@ -550,6 +574,7 @@ export function App() {
         currentBookId={bookContent?.book.id ?? 1}
         visitedChaptersByBook={archive.visitedChaptersByBook}
         tiltEnabled={tiltEnabled}
+        portraitFocusSide={portraitSide}
         onCanonHover={setHoveredCanon}
         onCanonSelect={(book) => setSelectedBookForChapters(book)}
         stageRef={stageRef}

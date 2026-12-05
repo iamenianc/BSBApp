@@ -83,10 +83,11 @@ function createCurvedPageGeometry(
   const pos = geom.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
-    // Normalize u from 0 (spine) to 1 (outer edge)
-    const u = side === 'right' ? (x + width / 2) / width : (width / 2 - x) / width;
+    // Normalize u from 0 (spine) to 1 (outer edge), clamped to [0, 1] to avoid NaN in Math.pow
+    const rawU = side === 'right' ? (x + width / 2) / width : (width / 2 - x) / width;
+    const u = Math.max(0, Math.min(1, rawU));
     // Realistic open-book arch: dips at spine, rises gently, settles toward fore-edge
-    const arch = Math.sin(u * Math.PI) * 0.19 - Math.pow(1 - u, 2.2) * 0.16;
+    const arch = Math.sin(u * Math.PI) * 0.19 - Math.pow(Math.max(0, 1 - u), 2.2) * 0.16;
     pos.setZ(i, arch);
   }
   geom.computeVertexNormals();
@@ -178,6 +179,7 @@ export class CodexScene {
   private camLookTarget = new THREE.Vector3(0, 0, 0);
   private scrollFactor = 0;
   private readingTiltEnabled = true;
+  private portraitFocusSide: 'left' | 'right' = 'left';
 
   // Texture tracking for clean disposal
   private managedTextures: THREE.Texture[] = [];
@@ -477,6 +479,11 @@ export class CodexScene {
     this.readingTiltEnabled = enabled;
   }
 
+  public setPortraitFocusSide(side: 'left' | 'right'): void {
+    this.portraitFocusSide = side;
+    this.updateCameraTargets();
+  }
+
   public setScrollFactor(factor: number): void {
     this.scrollFactor = factor;
     this.backdropMat.uniforms.uScroll.value = factor;
@@ -659,14 +666,27 @@ export class CodexScene {
 
   private updateCameraTargets(): void {
     const aspect = this.container.clientWidth / Math.max(1, this.container.clientHeight);
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+
     if (this.mode === 'CODEX') {
-      // Generous breathing room between top bar and bottom status strip
-      const baseZ = aspect < 0.85 ? 9.8 : aspect < 1.35 ? 7.4 : 6.25;
-      this.camPosTarget.set(0, -0.16, baseZ);
-      this.camLookTarget.set(0, -0.12, 0);
+      if (aspect < 0.85) {
+        // Portrait mobile: frame the single active 3D page cleanly at full width so text is crisp & uncropped
+        const focusX = this.portraitFocusSide === 'left' ? -this.pageW / 2 - 0.04 : this.pageW / 2 + 0.04;
+        const neededW = this.pageW + 0.28;
+        const zByWidth = neededW / (2 * tanHalfFov * Math.max(0.35, aspect));
+        const baseZ = Math.max(6.2, Math.min(11.5, zByWidth));
+        this.camPosTarget.set(focusX, -0.1, baseZ);
+        this.camLookTarget.set(focusX, -0.08, 0);
+      } else {
+        // Landscape / Desktop: frame the full 2-page spread with generous breathing room
+        const spreadW = this.pageW * 2 + 0.7;
+        const zByWidth = spreadW / (2 * tanHalfFov * aspect);
+        const baseZ = Math.max(6.25, zByWidth);
+        this.camPosTarget.set(0, -0.16, baseZ);
+        this.camLookTarget.set(0, -0.12, 0);
+      }
     } else if (this.mode === 'CANON') {
-      // Frame both OT and NT shelves cleanly in the upper half above the picker drawer
-      const baseZ = aspect < 1.0 ? 9.8 : aspect < 1.35 ? 7.6 : 6.75;
+      const baseZ = aspect < 1.0 ? 11.2 : aspect < 1.35 ? 7.8 : 6.75;
       this.camPosTarget.set(0, 0.25, baseZ);
       this.camLookTarget.set(0, 0.15, 0);
     } else {
