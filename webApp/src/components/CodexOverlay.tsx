@@ -4,8 +4,7 @@ interface CodexOverlayProps {
   bookName: string;
   bookShortName: string;
   chapterNumber: number;
-  spreadIndex: number;
-  spreadCount: number;
+  positionLabel: string;
   verseRangeLabel: string;
   tiltEnabled: boolean;
   onPrevSpread: () => void;
@@ -17,8 +16,7 @@ interface CodexOverlayProps {
 export function CodexOverlay({
   bookShortName,
   chapterNumber,
-  spreadIndex,
-  spreadCount,
+  positionLabel,
   verseRangeLabel,
   tiltEnabled,
   onPrevSpread,
@@ -65,7 +63,7 @@ export function CodexOverlay({
         <span className="codex-status-strip__meta">
           {verseRangeLabel || `${bookShortName} ${chapterNumber}`}
           <span className="codex-status-strip__sep">·</span>
-          Spread {spreadIndex + 1} / {spreadCount}
+          {positionLabel}
         </span>
 
         <button

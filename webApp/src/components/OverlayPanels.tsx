@@ -146,12 +146,7 @@ export function BooksPickerPanel({
         </div>
       )}
 
-      {/* Subtle top-left hint over the 3D shelf */}
-      <div className="canon-shelf-caption">
-        <span>3D CANON SHELF — Click any volume in space or index below</span>
-      </div>
-
-      {/* Architectural bottom/side drawer leaving top 3D Canon Shelf visible & interactive */}
+      {/* Architectural bottom/side drawer leaving top 3D Canon Shelf completely unobstructed */}
       <section className="picker-drawer" aria-label="Books and Chapters">
         <header className="picker-drawer__bar">
           <form

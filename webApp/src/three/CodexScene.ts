@@ -304,12 +304,37 @@ export class CodexScene {
     this.spineMesh.position.set(0, 0, -0.47);
     this.codexGroup.add(this.spineMesh);
 
-    // Subtle gilded spine ribbon marker (behind curved pages, peeking at bottom)
-    const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.055, coverH + 0.34, 0.01), this.goldTrimMat);
-    ribbon.position.set(0.02, -0.16, -0.19);
+    // Subtle cloth bookmark ribbon: emerges only from the bottom of the spine with a swallowtail V-notch
+    const ribbonShape = new THREE.Shape();
+    ribbonShape.moveTo(-0.032, 0.2);
+    ribbonShape.lineTo(0.032, 0.2);
+    ribbonShape.lineTo(0.032, -0.44);
+    ribbonShape.lineTo(0, -0.36);
+    ribbonShape.lineTo(-0.032, -0.44);
+    ribbonShape.closePath();
+    const ribbon = new THREE.Mesh(new THREE.ShapeGeometry(ribbonShape), this.goldTrimMat);
+    ribbon.position.set(0.01, -this.pageH / 2 - 0.04, -0.2);
+    ribbon.rotation.z = 0.05;
     this.codexGroup.add(ribbon);
 
-    // Page stacks: front face always sits at z = -0.18 (strictly behind curved page minimum z = -0.16)
+    // Procedural fine horizontal paper-sheet striations for the page-block edges
+    const edgeCanvas = document.createElement('canvas');
+    edgeCanvas.width = 64;
+    edgeCanvas.height = 128;
+    const eCtx = edgeCanvas.getContext('2d');
+    if (eCtx) {
+      eCtx.fillStyle = '#e5dccb';
+      eCtx.fillRect(0, 0, 64, 128);
+      for (let i = 0; i < 64; i += 3) {
+        eCtx.fillStyle = i % 6 === 0 ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.18)';
+        eCtx.fillRect(i, 0, 1, 128);
+      }
+    }
+    const edgeTex = new THREE.CanvasTexture(edgeCanvas);
+    edgeTex.colorSpace = THREE.SRGBColorSpace;
+    this.stackMat.map = edgeTex;
+
+    // Page stacks: front face always sits at z = -0.185 (strictly behind curved page minimum z = -0.16)
     this.leftStack = new THREE.Mesh(
       new THREE.BoxGeometry(this.pageW - 0.04, this.pageH - 0.04, 0.14),
       this.stackMat,
@@ -324,15 +349,19 @@ export class CodexScene {
     this.rightStack.position.set(this.pageW / 2 + 0.01, 0, -0.25);
     this.codexGroup.add(this.rightStack);
 
-    // Left & Right open curved pages
+    // Left & Right open curved pages (emissiveMap preserves true archival paper luminosity & dark-mode legibility)
     this.leftPageMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.88,
+      emissive: '#ffffff',
+      emissiveIntensity: initialPalette.isDark ? 0.52 : 0.28,
+      roughness: 0.9,
       metalness: 0.0,
     });
     this.rightPageMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.88,
+      emissive: '#ffffff',
+      emissiveIntensity: initialPalette.isDark ? 0.52 : 0.28,
+      roughness: 0.9,
       metalness: 0.0,
     });
 
@@ -362,13 +391,17 @@ export class CodexScene {
 
     this.turnFrontMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.86,
+      emissive: '#ffffff',
+      emissiveIntensity: initialPalette.isDark ? 0.52 : 0.28,
+      roughness: 0.88,
       metalness: 0.0,
       side: THREE.FrontSide,
     });
     this.turnBackMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.86,
+      emissive: '#ffffff',
+      emissiveIntensity: initialPalette.isDark ? 0.52 : 0.28,
+      roughness: 0.88,
       metalness: 0.0,
       side: THREE.BackSide,
     });
@@ -412,17 +445,24 @@ export class CodexScene {
       old?.dispose();
     }
 
-    this.leftPageMat.map = this.createCanvasTexture(spread.left);
+    const leftTex = this.createCanvasTexture(spread.left);
+    this.leftPageMat.map = leftTex;
+    this.leftPageMat.emissiveMap = leftTex;
     this.leftPageMat.needsUpdate = true;
 
-    this.rightPageMat.map = this.createCanvasTexture(spread.right);
+    const rightTex = this.createCanvasTexture(spread.right);
+    this.rightPageMat.map = rightTex;
+    this.rightPageMat.emissiveMap = rightTex;
     this.rightPageMat.needsUpdate = true;
 
     if (spread.nextLeft) {
-      this.turnBackMat.map = this.createCanvasTexture(spread.nextLeft);
+      const nextLeftTex = this.createCanvasTexture(spread.nextLeft);
+      this.turnBackMat.map = nextLeftTex;
+      this.turnBackMat.emissiveMap = nextLeftTex;
       this.turnBackMat.needsUpdate = true;
     }
-    this.turnFrontMat.map = this.rightPageMat.map;
+    this.turnFrontMat.map = rightTex;
+    this.turnFrontMat.emissiveMap = rightTex;
     this.turnFrontMat.needsUpdate = true;
   }
 
@@ -459,14 +499,24 @@ export class CodexScene {
     this.turnDragging = false;
     this.onTurnComplete = onComplete;
 
-    this.leftPageMat.map = this.createCanvasTexture(underLeftCanvas);
+    const underLeftTex = this.createCanvasTexture(underLeftCanvas);
+    this.leftPageMat.map = underLeftTex;
+    this.leftPageMat.emissiveMap = underLeftTex;
     this.leftPageMat.needsUpdate = true;
-    this.rightPageMat.map = this.createCanvasTexture(underRightCanvas);
+
+    const underRightTex = this.createCanvasTexture(underRightCanvas);
+    this.rightPageMat.map = underRightTex;
+    this.rightPageMat.emissiveMap = underRightTex;
     this.rightPageMat.needsUpdate = true;
 
-    this.turnFrontMat.map = this.createCanvasTexture(frontCanvas);
+    const frontTex = this.createCanvasTexture(frontCanvas);
+    this.turnFrontMat.map = frontTex;
+    this.turnFrontMat.emissiveMap = frontTex;
     this.turnFrontMat.needsUpdate = true;
-    this.turnBackMat.map = this.createCanvasTexture(backCanvas);
+
+    const backTex = this.createCanvasTexture(backCanvas);
+    this.turnBackMat.map = backTex;
+    this.turnBackMat.emissiveMap = backTex;
     this.turnBackMat.needsUpdate = true;
 
     this.turnProgress = direction === 1 ? 0.0 : 1.0;
@@ -571,14 +621,16 @@ export class CodexScene {
       const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, tierBooks.length - 1);
       let cursorX = -totalW / 2;
 
-      // Architectural shelf ledge under each tier
+      // Architectural shelf ledge under each tier (subtle warm stone/paper tone, never harsh black)
       const ledgeMat = new THREE.MeshStandardMaterial({
-        color: this.palette.hairline,
+        color: this.palette.isDark ? this.palette.surface : this.palette.surfaceSubtle,
+        emissive: this.palette.isDark ? this.palette.surface : this.palette.hairline,
+        emissiveIntensity: 0.25,
         roughness: 0.85,
-        metalness: 0.05,
+        metalness: 0.04,
       });
-      const ledge = new THREE.Mesh(new THREE.BoxGeometry(totalW + 0.35, 0.032, 0.72), ledgeMat);
-      ledge.position.set(0, yOffset - 0.018, -0.02);
+      const ledge = new THREE.Mesh(new THREE.BoxGeometry(totalW + 0.35, 0.028, 0.64), ledgeMat);
+      ledge.position.set(0, yOffset - 0.016, -0.02);
       ledge.receiveShadow = true;
       this.canonGroup.add(ledge);
       this.canonShelfLedges.push(ledge);
@@ -642,9 +694,9 @@ export class CodexScene {
       });
     };
 
-    // Place both OT and NT cleanly in the upper visible half above the bottom picker drawer
-    placeTier(otBooks, 1.12, false);
-    placeTier(ntBooks, 0.16, true);
+    // Place both OT and NT cleanly centered in the upper visible half above the bottom picker drawer
+    placeTier(otBooks, 1.02, false);
+    placeTier(ntBooks, 0.08, true);
   }
 
   public applyPalette(palette: BsbPalette): void {
@@ -658,10 +710,16 @@ export class CodexScene {
     this.stackMat.color.set(palette.surface);
     this.goldTrimMat.color.set(palette.goldLeaf);
     this.motesMat.color.set(palette.goldLeaf);
-    this.motesMat.opacity = palette.theme === 'AMOLED_DARK' ? 0.0 : palette.isDark ? 0.18 : 0.22;
+    this.motesMat.opacity = palette.theme === 'AMOLED_DARK' ? 0.0 : palette.isDark ? 0.16 : 0.2;
 
-    this.keyLight.intensity = palette.isDark ? 0.95 : 1.28;
-    this.fillLight.intensity = palette.isDark ? 0.72 : 1.02;
+    const pageLum = palette.isDark ? 0.56 : 0.30;
+    this.leftPageMat.emissiveIntensity = pageLum;
+    this.rightPageMat.emissiveIntensity = pageLum;
+    this.turnFrontMat.emissiveIntensity = pageLum;
+    this.turnBackMat.emissiveIntensity = pageLum;
+
+    this.keyLight.intensity = palette.isDark ? 1.1 : 1.38;
+    this.fillLight.intensity = palette.isDark ? 0.85 : 1.12;
   }
 
   private updateCameraTargets(): void {
@@ -686,9 +744,9 @@ export class CodexScene {
         this.camLookTarget.set(0, -0.12, 0);
       }
     } else if (this.mode === 'CANON') {
-      const baseZ = aspect < 1.0 ? 11.2 : aspect < 1.35 ? 7.8 : 6.75;
-      this.camPosTarget.set(0, 0.25, baseZ);
-      this.camLookTarget.set(0, 0.15, 0);
+      const baseZ = aspect < 1.0 ? 11.2 : aspect < 1.35 ? 8.2 : 7.25;
+      this.camPosTarget.set(0, 0.14, baseZ);
+      this.camLookTarget.set(0, 0.04, 0);
     } else {
       this.camPosTarget.set(0, 0, 5.5);
       this.camLookTarget.set(0, 0, -2);

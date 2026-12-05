@@ -336,6 +336,12 @@ body,
   background: var(--bsb-hairline);
 }
 
+@media (max-width: 768px) {
+  .codex-edge__hint {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .top-bar {
     padding: 0 10px;
@@ -537,9 +543,12 @@ body,
   background: transparent;
   color: var(--bsb-accent);
   font-family: var(--bsb-font);
-  font-size: 0.66em;
+  font-size: 0.64em;
+  font-weight: 500;
+  opacity: 0.8;
   vertical-align: super;
-  padding: 0 2px;
+  margin: 0 2px 0 1px;
+  padding: 0 1px;
   cursor: pointer;
 }
 
@@ -911,11 +920,11 @@ dialog::backdrop {
 }
 
 .editorial-dialog__body {
-  padding: 18px;
+  padding: 16px 18px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 13px;
 }
 
 /* ---------------- Search, Archive & Settings Content ---------------- */

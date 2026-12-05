@@ -392,17 +392,30 @@ export function App() {
     return totalChapters > 0 ? chaptersBefore / totalChapters : 0.1;
   }, [books, bookContent, currentChapter]);
 
+  const activePageIdx = clampedSpreadIdx * 2 + (isPortrait && portraitSide === 'right' ? 1 : 0);
+
   const verseRangeLabel = useMemo(() => {
+    if (!bookContent) return '';
+    if (isPortrait) {
+      const p = codexPages[activePageIdx];
+      if (p?.firstVerse != null && p?.lastVerse != null) {
+        return `${bookContent.book.shortName} ${currentChapter}:${p.firstVerse}${p.lastVerse > p.firstVerse ? `–${p.lastVerse}` : ''}`;
+      }
+      return `${bookContent.book.shortName} ${currentChapter}`;
+    }
     const left = codexPages[clampedSpreadIdx * 2];
     const right = codexPages[clampedSpreadIdx * 2 + 1];
     const first = left?.firstVerse ?? right?.firstVerse;
     const last = right?.lastVerse ?? left?.lastVerse;
-    if (!bookContent) return '';
     if (first != null && last != null) {
       return `${bookContent.book.shortName} ${currentChapter}:${first}${last > first ? `–${last}` : ''}`;
     }
     return `${bookContent.book.shortName} ${currentChapter}`;
-  }, [codexPages, clampedSpreadIdx, bookContent, currentChapter]);
+  }, [codexPages, clampedSpreadIdx, activePageIdx, isPortrait, bookContent, currentChapter]);
+
+  const codexPositionLabel = isPortrait
+    ? `Page ${Math.min(codexPages.length, activePageIdx + 1)} / ${Math.max(1, codexPages.length)}`
+    : `Spread ${clampedSpreadIdx + 1} / ${spreadCount}`;
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -704,8 +717,7 @@ export function App() {
             bookName={bookContent.book.name}
             bookShortName={bookContent.book.shortName}
             chapterNumber={currentChapter}
-            spreadIndex={clampedSpreadIdx}
-            spreadCount={spreadCount}
+            positionLabel={codexPositionLabel}
             verseRangeLabel={verseRangeLabel}
             tiltEnabled={tiltEnabled}
             onPrevSpread={handlePrevSpread}
