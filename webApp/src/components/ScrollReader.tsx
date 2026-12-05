@@ -404,8 +404,16 @@ export function ScrollReader({
 
         <div className={`scripture-blocks ${settings.justifyText ? 'is-justified' : ''}`}>
           {blocks.map((block) => {
+            if (block.isParallelRef) {
+              if (!settings.showSectionHeadings) return null;
+              return (
+                <p key={block.id} className="scripture-parallel-ref">
+                  {block.text}
+                </p>
+              );
+            }
             if (block.isHeading) {
-              if (!settings.showSectionHeadings || block.isParallelRef) return null;
+              if (!settings.showSectionHeadings) return null;
               return (
                 <h2 key={block.id} className="scripture-section-heading">
                   {block.text}

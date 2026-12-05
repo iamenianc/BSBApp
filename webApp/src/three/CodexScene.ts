@@ -161,8 +161,10 @@ export class CodexScene {
     book: BookEntity;
     baseZ: number;
     targetZ: number;
-    mat: THREE.MeshStandardMaterial;
+    mats: THREE.MeshStandardMaterial[];
+    tex: THREE.CanvasTexture;
   }> = [];
+  private canonShelfLedges: THREE.Mesh[] = [];
   private hoveredCanonBook: BookEntity | null = null;
   private onCanonHover: ((hover: CanonBookHover | null) => void) | null = null;
   private onCanonSelect: ((book: BookEntity) => void) | null = null;
@@ -282,36 +284,42 @@ export class CodexScene {
       metalness: 0.72,
     });
 
-    const coverW = this.pageW + 0.14;
-    const coverH = this.pageH + 0.18;
+    const coverW = this.pageW + 0.16;
+    const coverH = this.pageH + 0.2;
     const coverGeom = new THREE.BoxGeometry(coverW, coverH, 0.06);
     this.leftCover = new THREE.Mesh(coverGeom, this.coverMat);
-    this.leftCover.position.set(-coverW / 2 - 0.03, 0, -0.22);
+    this.leftCover.position.set(-coverW / 2 - 0.03, 0, -0.46);
     this.leftCover.receiveShadow = true;
     this.codexGroup.add(this.leftCover);
 
     this.rightCover = new THREE.Mesh(coverGeom, this.coverMat);
-    this.rightCover.position.set(coverW / 2 + 0.03, 0, -0.22);
+    this.rightCover.position.set(coverW / 2 + 0.03, 0, -0.46);
     this.rightCover.receiveShadow = true;
     this.codexGroup.add(this.rightCover);
 
     // Spine binding
-    this.spineMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, coverH, 0.11), this.coverMat);
-    this.spineMesh.position.set(0, 0, -0.24);
+    this.spineMesh = new THREE.Mesh(new THREE.BoxGeometry(0.22, coverH, 0.12), this.coverMat);
+    this.spineMesh.position.set(0, 0, -0.47);
     this.codexGroup.add(this.spineMesh);
 
-    // Subtle gilded spine ribbon marker
-    const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.05, coverH + 0.36, 0.01), this.goldTrimMat);
-    ribbon.position.set(0.03, -0.16, -0.14);
+    // Subtle gilded spine ribbon marker (behind curved pages, peeking at bottom)
+    const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.055, coverH + 0.34, 0.01), this.goldTrimMat);
+    ribbon.position.set(0.02, -0.16, -0.19);
     this.codexGroup.add(ribbon);
 
-    // Page stacks (dynamic thickness based on Bible progress)
-    this.leftStack = new THREE.Mesh(new THREE.BoxGeometry(this.pageW, this.pageH, 0.14), this.stackMat);
-    this.leftStack.position.set(-this.pageW / 2 - 0.01, 0, -0.12);
+    // Page stacks: front face always sits at z = -0.18 (strictly behind curved page minimum z = -0.16)
+    this.leftStack = new THREE.Mesh(
+      new THREE.BoxGeometry(this.pageW - 0.04, this.pageH - 0.04, 0.14),
+      this.stackMat,
+    );
+    this.leftStack.position.set(-this.pageW / 2 - 0.01, 0, -0.25);
     this.codexGroup.add(this.leftStack);
 
-    this.rightStack = new THREE.Mesh(new THREE.BoxGeometry(this.pageW, this.pageH, 0.14), this.stackMat);
-    this.rightStack.position.set(this.pageW / 2 + 0.01, 0, -0.12);
+    this.rightStack = new THREE.Mesh(
+      new THREE.BoxGeometry(this.pageW - 0.04, this.pageH - 0.04, 0.14),
+      this.stackMat,
+    );
+    this.rightStack.position.set(this.pageW / 2 + 0.01, 0, -0.25);
     this.codexGroup.add(this.rightStack);
 
     // Left & Right open curved pages
@@ -417,16 +425,18 @@ export class CodexScene {
   }
 
   public setBookProgress(ratio: number): void {
-    const clamped = Math.max(0.05, Math.min(0.95, ratio));
-    const totalThickness = 0.30;
+    const clamped = Math.max(0.06, Math.min(0.94, ratio));
+    const totalThickness = 0.26;
     const leftThick = Math.max(0.03, totalThickness * clamped);
     const rightThick = Math.max(0.03, totalThickness * (1 - clamped));
 
+    // Anchor front face strictly at z = -0.185 so the curved pages (min z = -0.16) never clip!
+    const stackFrontZ = -0.185;
     this.leftStack.scale.z = leftThick / 0.14;
-    this.leftStack.position.z = -0.19 + leftThick / 2;
+    this.leftStack.position.z = stackFrontZ - leftThick / 2;
 
     this.rightStack.scale.z = rightThick / 0.14;
-    this.rightStack.position.z = -0.19 + rightThick / 2;
+    this.rightStack.position.z = stackFrontZ - rightThick / 2;
   }
 
   public triggerPageTurn(
@@ -487,70 +497,147 @@ export class CodexScene {
     this.onCanonSelect = onSelect;
   }
 
+  private createSpineLabelTexture(
+    code: string,
+    bgHex: string,
+    textHex: string,
+    goldHex: string,
+    isVisited: boolean,
+  ): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, 64, 256);
+
+      // Subtle gilded top & bottom spine bands
+      ctx.fillStyle = goldHex;
+      ctx.globalAlpha = isVisited ? 0.92 : 0.45;
+      ctx.fillRect(4, 14, 56, 4);
+      ctx.fillRect(4, 238, 56, 4);
+      ctx.globalAlpha = 1;
+
+      // Vertical spine code
+      ctx.save();
+      ctx.translate(32, 128);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = textHex;
+      ctx.font = '600 22px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(code.toUpperCase(), 0, 0);
+      ctx.restore();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
   public buildCanonShelf(
     books: BookEntity[],
     currentBookId: number,
     visitedByBook: Record<number, number[]>,
   ): void {
-    // Clear existing meshes
     for (const item of this.canonBookMeshes) {
       item.mesh.geometry.dispose();
-      item.mat.dispose();
+      item.mats.forEach((m) => m.dispose());
+      item.tex.dispose();
       this.canonGroup.remove(item.mesh);
     }
     this.canonBookMeshes = [];
+    for (const ledge of this.canonShelfLedges) {
+      ledge.geometry.dispose();
+      (ledge.material as THREE.Material).dispose();
+      this.canonGroup.remove(ledge);
+    }
+    this.canonShelfLedges = [];
 
     const otBooks = books.filter((b) => b.testament === 'OT');
     const ntBooks = books.filter((b) => b.testament === 'NT');
 
-    const placeTier = (tierBooks: BookEntity[], yOffset: number) => {
-      const gap = 0.025;
-      const widths = tierBooks.map((b) => 0.075 + Math.min(0.11, Math.sqrt(b.chapterCount) * 0.011));
+    const placeTier = (tierBooks: BookEntity[], yOffset: number, isNt: boolean) => {
+      const gap = 0.024;
+      const widths = tierBooks.map((b) => 0.095 + Math.min(0.085, Math.sqrt(b.chapterCount) * 0.01));
       const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, tierBooks.length - 1);
       let cursorX = -totalW / 2;
 
+      // Architectural shelf ledge under each tier
+      const ledgeMat = new THREE.MeshStandardMaterial({
+        color: this.palette.hairline,
+        roughness: 0.85,
+        metalness: 0.05,
+      });
+      const ledge = new THREE.Mesh(new THREE.BoxGeometry(totalW + 0.35, 0.032, 0.72), ledgeMat);
+      ledge.position.set(0, yOffset - 0.018, -0.02);
+      ledge.receiveShadow = true;
+      this.canonGroup.add(ledge);
+      this.canonShelfLedges.push(ledge);
+
       tierBooks.forEach((book, idx) => {
         const w = widths[idx];
-        const h = 0.92 + Math.min(0.32, Math.log10(book.verseCount + 10) * 0.08);
-        const d = 0.72;
+        const h = 0.68 + Math.min(0.22, Math.log10(book.verseCount + 10) * 0.06);
+        const d = 0.56;
         const isCurrent = book.id === currentBookId;
         const visitedCount = visitedByBook[book.id]?.length ?? 0;
-        const visitedRatio = Math.min(1, visitedCount / Math.max(1, book.chapterCount));
+        const isVisited = visitedCount > 0;
 
-        const baseColor = new THREE.Color(
-          isCurrent
-            ? this.palette.accent
-            : visitedRatio > 0
-              ? this.palette.goldLeaf
-              : book.testament === 'OT'
-                ? this.palette.cover
-                : this.palette.surface,
+        // Warm archival leather/cloth tones so spines are distinct and never black silhouettes
+        const spineBg = isCurrent
+          ? this.palette.accent
+          : isNt
+            ? this.palette.isDark
+              ? '#344152'
+              : '#5A6772'
+            : this.palette.isDark
+              ? '#493B31'
+              : '#6A5243';
+        const spineText = '#F6F1E6';
+
+        const tex = this.createSpineLabelTexture(
+          book.code,
+          spineBg,
+          spineText,
+          this.palette.goldLeaf,
+          isVisited || isCurrent,
         );
-        if (!isCurrent && visitedRatio > 0 && visitedRatio < 1) {
-          baseColor.lerp(new THREE.Color(this.palette.cover), 0.55);
-        }
 
-        const mat = new THREE.MeshStandardMaterial({
-          color: baseColor,
-          roughness: isCurrent ? 0.42 : 0.76,
-          metalness: isCurrent ? 0.25 : 0.08,
+        const bodyMat = new THREE.MeshStandardMaterial({
+          color: spineBg,
+          roughness: isCurrent ? 0.45 : 0.74,
+          metalness: isCurrent ? 0.15 : 0.05,
         });
+        const frontMat = new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: 0.65,
+          metalness: 0.08,
+        });
+        const pageTopMat = new THREE.MeshStandardMaterial({
+          color: this.palette.paper,
+          roughness: 0.9,
+        });
+
+        // BoxGeometry face order: +x, -x, +y (top pages), -y, +z (front spine), -z
+        const mats = [bodyMat, bodyMat, pageTopMat, bodyMat, frontMat, bodyMat];
         const geom = new THREE.BoxGeometry(w, h, d);
-        const mesh = new THREE.Mesh(geom, mat);
-        const baseZ = isCurrent ? 0.26 : 0;
+        const mesh = new THREE.Mesh(geom, mats);
+        const baseZ = isCurrent ? 0.24 : 0;
         mesh.position.set(cursorX + w / 2, yOffset + h / 2, baseZ);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         mesh.userData = { book };
         this.canonGroup.add(mesh);
-        this.canonBookMeshes.push({ mesh, book, baseZ, targetZ: baseZ, mat });
+        this.canonBookMeshes.push({ mesh, book, baseZ, targetZ: baseZ, mats, tex });
 
         cursorX += w + gap;
       });
     };
 
-    placeTier(otBooks, 0.24);
-    placeTier(ntBooks, -1.28);
+    // Place both OT and NT cleanly in the upper visible half above the bottom picker drawer
+    placeTier(otBooks, 1.12, false);
+    placeTier(ntBooks, 0.16, true);
   }
 
   public applyPalette(palette: BsbPalette): void {
@@ -573,14 +660,15 @@ export class CodexScene {
   private updateCameraTargets(): void {
     const aspect = this.container.clientWidth / Math.max(1, this.container.clientHeight);
     if (this.mode === 'CODEX') {
-      // Fit the 2-page spread comfortably across desktop and tablet/mobile viewports
-      const baseZ = aspect < 1.0 ? 9.4 : aspect < 1.35 ? 6.9 : 5.65;
-      this.camPosTarget.set(0, -0.22, baseZ);
-      this.camLookTarget.set(0, -0.02, 0);
+      // Generous breathing room between top bar and bottom status strip
+      const baseZ = aspect < 0.85 ? 9.8 : aspect < 1.35 ? 7.4 : 6.25;
+      this.camPosTarget.set(0, -0.16, baseZ);
+      this.camLookTarget.set(0, -0.12, 0);
     } else if (this.mode === 'CANON') {
-      const baseZ = aspect < 1.1 ? 8.2 : 6.4;
-      this.camPosTarget.set(0, 0.2, baseZ);
-      this.camLookTarget.set(0, 0.05, 0);
+      // Frame both OT and NT shelves cleanly in the upper half above the picker drawer
+      const baseZ = aspect < 1.0 ? 9.8 : aspect < 1.35 ? 7.6 : 6.75;
+      this.camPosTarget.set(0, 0.25, baseZ);
+      this.camLookTarget.set(0, 0.15, 0);
     } else {
       this.camPosTarget.set(0, 0, 5.5);
       this.camLookTarget.set(0, 0, -2);
@@ -724,6 +812,15 @@ export class CodexScene {
     window.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('click', this.handleCanvasClick);
 
+    for (const item of this.canonBookMeshes) {
+      item.mesh.geometry.dispose();
+      item.mats.forEach((m) => m.dispose());
+      item.tex.dispose();
+    }
+    for (const ledge of this.canonShelfLedges) {
+      ledge.geometry.dispose();
+      (ledge.material as THREE.Material).dispose();
+    }
     for (const tex of this.managedTextures) tex.dispose();
     this.managedTextures = [];
     this.renderer.dispose();

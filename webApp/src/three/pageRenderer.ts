@@ -275,9 +275,26 @@ export function paginateChapterForCodex(
 
   const blocks = bookContent.blocksForChapter(chapterNumber);
   for (const block of blocks) {
+    if (block.isParallelRef) {
+      if (!settings.showSectionHeadings) continue;
+      const refSize = Math.round(bodySize * 0.78);
+      const refRuns: StyledRun[] = [{ text: block.text, italic: true, bold: false }];
+      const wrapped = wrapRunsToLines(ctx, refRuns, baseWidth, font, refSize);
+      for (const wLine of wrapped) {
+        allLines.push({
+          kind: 'heading',
+          runs: wLine,
+          fontSizePx: refSize,
+          lineHeightPx: Math.round(refSize * 1.35),
+          align: 'left',
+          verseNumber: block.startVerse ?? undefined,
+        });
+      }
+      continue;
+    }
+
     if (block.isHeading) {
       if (!settings.showSectionHeadings) continue;
-      if (block.isParallelRef) continue;
       const headSize = Math.round(bodySize * 0.92);
       const headRuns: StyledRun[] = [{ text: block.text, italic: true, bold: false }];
       const wrapped = wrapRunsToLines(ctx, headRuns, baseWidth, font, headSize);
