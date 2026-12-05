@@ -14,7 +14,7 @@
 - `tools/` — `build_bible_db.py` builds `app/src/main/assets/bsb.db.gzip` from `bsb_usx.zip`; `verify_bible_db.py` validates verse counts, omitted verses, and FTS5 queries.
 - `app/src/main/java/com/bsbapp/` — `data/` (`bible`, `user`, `prefs`, `repository`), `di/`, and `ui/` (`reader`, `picker`, `search`, `library`, `settings`, `navigation`, `theme`).
 - `app/src/test/` & `app/src/androidTest/` — Unit and instrumented tests.
-- `webApp/` — Web app (React, TypeScript, Vite, Three.js), always deployed to `https://bible.mybuggy.dev` on AWS Lightsail (`Ubuntu-01`, `/opt/apps/bible`).
+- `webApp/` — Web app (React, TypeScript, Vite, Three.js), deployed to GitHub Pages (`https://iamenianc.github.io/BSBApp/`) via `.github/workflows/deploy-web.yml`.
 
 ## Commands & Invariants
 
@@ -24,6 +24,6 @@
 - **Scripture DB:** Regenerate and verify with `python tools/build_bible_db.py` and `python tools/verify_bible_db.py`.
 - **Test & build:** Run `./gradlew testDebugUnitTest` for unit tests and `./gradlew assembleRelease` for release builds.
 - **Deploy (Android):** Run `./gradlew deployReleaseApk` when finishing a body of work to copy `BSBApp.apk` to Google Drive (`G:\My Drive\myApps`).
-- **Deploy (Web App):** Web app deployment is always to `https://bible.mybuggy.dev`. Build with `npm --prefix webApp run build` (`webApp/dist/`) and deploy via PowerShell to AWS Lightsail `Ubuntu-01` (`32.236.149.15`, profile `personal-01`, region `ap-southeast-2`) at `/opt/apps/bible` (served by Caddy per `/etc/caddy/Caddyfile`). Specific tools: `aws lightsail get-instance-access-details --instance-name Ubuntu-01 --profile personal-01` (temporary `privateKey` + `certKey` for `ubuntu`), `icacls` (lock key permissions on Windows), `tar` (package `webApp/dist/`), `scp` (upload archive to `/tmp/`), `ssh` (clear `/opt/apps/bible/assets` and extract into `/opt/apps/bible`), and `Invoke-WebRequest` (verify live bundle at `https://bible.mybuggy.dev`). Do not use Amplify or S3/CloudFront.
+- **Deploy (Web App):** Web app deployment is via GitHub Pages at `https://iamenianc.github.io/BSBApp/`. Verify locally with `npm --prefix webApp run build` (`webApp/dist/`), then push changes under `webApp/` to `main` (or run `gh workflow run deploy-web.yml`) to trigger `.github/workflows/deploy-web.yml` and verify the live site. Do not deploy manually to AWS Lightsail, Amplify, or S3/CloudFront.
 - **Device & UI verification:** Use `android-cli` (`android`) for emulator control, APK installation, and UI/layout inspection; target the `galaxyflip` emulator by default.
 - **Session naming:** Rename the current conversation session (via `ConversationService/UpdateConversation` using the `conversations` skill) to reflect the latest completed job.

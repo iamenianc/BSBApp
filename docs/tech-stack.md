@@ -67,7 +67,7 @@ BSBApp/
 │   └── verify_bible_db.py              # Validates corpus counts, omitted verses & FTS5 search
 ├── gradle/
 │   └── libs.versions.toml              # Centralized version catalog
-├── webApp/                             # Web app (React, Vite, Three.js) -> https://bible.mybuggy.dev
+├── webApp/                             # Web app (React, Vite, Three.js) -> GitHub Pages
 └── app/
     └── src/
         ├── main/
@@ -101,4 +101,4 @@ BSBApp/
 1. **Pre-build / update data (when `bsb_usx.zip` or schema changes):** Run `python tools/build_bible_db.py` to regenerate `app/src/main/assets/bsb.db.gzip`, then `python tools/verify_bible_db.py` to verify corpus counts, omitted verses, and FTS5 queries.
 2. **Test & build signed APK:** Run `./gradlew testDebugUnitTest` and `./gradlew assembleRelease` (with R8 code/resource shrinking and `arm64-v8a` ABI filter enabled so the final APK stays compact alongside the bundled DB).
 3. **Deploy (Android):** Run `./gradlew deployReleaseApk` (depends on `assembleRelease`), which copies `app/build/outputs/apk/release/app-release.apk` to `G:\My Drive\myApps\BSBApp.apk` for offline installation on Android devices.
-4. **Deploy (Web App):** Web app deployment is always to `https://bible.mybuggy.dev` (built from `webApp/` with `npm run build` and deployed via `.github/workflows/deploy-web.yml`).
+4. **Deploy (Web App):** Web app deployment is to GitHub Pages (`https://iamenianc.github.io/BSBApp/`), built from `webApp/` with `npm run build` and deployed via `.github/workflows/deploy-web.yml`.
