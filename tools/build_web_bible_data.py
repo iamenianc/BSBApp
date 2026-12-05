@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Generate static JSON scripture assets for the BSBApp Compose Multiplatform Web app.
+"""Generate static JSON scripture assets for the BSBApp React + Three.js Web app.
 
 Reads app/src/main/assets/bsb.db.gzip and emits:
-  - webApp/src/wasmJsMain/resources/bible/books.json
-  - webApp/src/wasmJsMain/resources/bible/books/<bookId>.json (66 files)
-  - webApp/src/wasmJsMain/resources/bible/search_verses.json (compact verse corpus)
+  - webApp/public/bible/books.json
+  - webApp/public/bible/books/<bookId>.json (66 files)
+  - webApp/public/bible/search_verses.tsv (compact verse corpus)
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_GZIP = ROOT / "app" / "src" / "main" / "assets" / "bsb.db.gzip"
-OUT_DIR = ROOT / "webApp" / "src" / "wasmJsMain" / "resources" / "bible"
+OUT_DIR = ROOT / "webApp" / "public" / "bible"
 BOOKS_DIR = OUT_DIR / "books"
 
 
@@ -213,26 +213,24 @@ def main() -> None:
                 encoding="utf-8",
             )
 
-        # Compact search corpus: list of [bookId, chapter, verse, firstBlockId, text]
-        search_rows = [
-            {
-                "b": r["book_id"],
-                "c": r["chapter_number"],
-                "v": r["verse_number"],
-                "k": r["first_block_id"],
-                "t": r["text"],
-            }
-            for r in conn.execute(
-                "SELECT book_id, chapter_number, verse_number, first_block_id, text FROM verses ORDER BY id ASC"
-            )
-        ]
-        (OUT_DIR / "search_verses.json").write_text(
-            json.dumps(search_rows, ensure_ascii=False, separators=(",", ":")),
+        # Compact TSV search corpus: bookId\tchapter\tverse\tfirstBlockId\ttext
+        tsv_lines = []
+        for r in conn.execute(
+            "SELECT book_id, chapter_number, verse_number, first_block_id, text FROM verses ORDER BY id ASC"
+        ):
+            clean_text = r["text"].replace("\t", " ").replace("\r", " ").replace("\n", " ")
+            tsv_lines.append(f"{r['book_id']}\t{r['chapter_number']}\t{r['verse_number']}\t{r['first_block_id']}\t{clean_text}")
+
+        (OUT_DIR / "search_verses.tsv").write_text(
+            "\n".join(tsv_lines),
             encoding="utf-8",
         )
+        old_json = OUT_DIR / "search_verses.json"
+        if old_json.exists():
+            old_json.unlink()
 
         conn.close()
-        print(f"Generated web scripture data: {len(books)} books, {len(search_rows)} verses -> {OUT_DIR}")
+        print(f"Generated web scripture data: {len(books)} books, {len(tsv_lines)} verses -> {OUT_DIR}")
     finally:
         if tmp_path.exists():
             os.unlink(tmp_path)

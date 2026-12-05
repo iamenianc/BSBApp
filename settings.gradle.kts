@@ -22,4 +22,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "BSBApp"
 include(":app")
-include(":webApp")
