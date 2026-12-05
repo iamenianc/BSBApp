@@ -17,20 +17,22 @@
   --bsb-font: 'BSB Literata', Georgia, serif;
 
   accent-color: var(--bsb-accent);
-  scrollbar-color: var(--bsb-ink-muted) var(--bsb-surface-subtle);
+  scrollbar-width: thin;
+  scrollbar-color: var(--bsb-hairline) transparent;
 }
 
-@supports not (scrollbar-color: auto) {
-  *::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-  *::-webkit-scrollbar-thumb {
-    background: var(--bsb-ink-muted);
-  }
-  *::-webkit-scrollbar-track {
-    background: var(--bsb-surface-subtle);
-  }
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--bsb-hairline);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--bsb-ink-muted);
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 *,
@@ -212,8 +214,21 @@ body,
   display: inline-flex;
 }
 
+.segmented-group .editorial-btn {
+  position: relative;
+}
+
 .segmented-group .editorial-btn + .editorial-btn {
-  border-left: none;
+  margin-left: -1px;
+}
+
+.segmented-group .editorial-btn:hover,
+.segmented-group .editorial-btn:focus-visible {
+  z-index: 1;
+}
+
+.segmented-group .editorial-btn.is-active {
+  z-index: 2;
 }
 
 .editorial-input,
@@ -398,7 +413,7 @@ body,
 .page-edge:disabled {
   cursor: default;
   pointer-events: none;
-  opacity: 0.15;
+  opacity: 0;
 }
 
 .editorial-btn:disabled {
@@ -615,6 +630,39 @@ body,
   margin: 0 2px 0 1px;
   padding: 0 1px;
   cursor: pointer;
+}
+
+.scroll-book-section + .scroll-book-section {
+  margin-top: 3em;
+  padding-top: 2.6em;
+  border-top: 1px solid var(--bsb-hairline);
+}
+
+.scroll-chapter-section + .scroll-chapter-section {
+  margin-top: 2.4em;
+  padding-top: 2em;
+  border-top: 1px solid color-mix(in srgb, var(--bsb-hairline) 70%, transparent);
+}
+
+.book-end-ornament {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 2.4em;
+  padding: 0.4em 0;
+}
+
+.book-end-ornament__rule {
+  width: 36px;
+  height: 1px;
+  background: var(--bsb-hairline);
+}
+
+.book-end-ornament__glyph {
+  font-size: 0.85em;
+  color: var(--bsb-accent);
+  opacity: 0.72;
 }
 
 .chapter-footer-nav {
@@ -920,8 +968,8 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(15, 13, 11, 0.56);
-  backdrop-filter: blur(3px);
+  background: rgba(15, 13, 11, 0.36);
+  backdrop-filter: blur(2px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -969,6 +1017,11 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--bsb-hairline);
+}
+
+.search-results:empty,
+.archive-list:empty {
+  border-top: none;
 }
 
 .search-result-row {
@@ -1078,9 +1131,13 @@ dialog::backdrop {
 }
 
 .theme-tile__dot {
-  width: 10px;
-  height: 10px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid;
+  overflow: hidden;
 }
 
 .font-grid {
@@ -1127,6 +1184,28 @@ dialog::backdrop {
 
 .slider-row input[type='range'] {
   width: 54%;
+  appearance: none;
+  height: 2px;
+  background: var(--bsb-hairline);
+  cursor: pointer;
+}
+
+.slider-row input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  background: var(--bsb-accent);
+  border: 1px solid var(--bsb-paper);
+  cursor: pointer;
+}
+
+.slider-row input[type='range']::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  background: var(--bsb-accent);
+  border: 1px solid var(--bsb-paper);
+  border-radius: 0;
+  cursor: pointer;
 }
 
 .toggle-row {
@@ -1135,6 +1214,34 @@ dialog::backdrop {
   gap: 10px;
   font-size: 14px;
   cursor: pointer;
+}
+
+.toggle-row input[type='checkbox'] {
+  appearance: none;
+  position: relative;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border: 1px solid var(--bsb-ink-muted);
+  background: var(--bsb-paper);
+  cursor: pointer;
+}
+
+.toggle-row input[type='checkbox']:checked {
+  border-color: var(--bsb-accent);
+  background: var(--bsb-accent);
+}
+
+.toggle-row input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--bsb-paper);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
 }
 
 .backup-actions {

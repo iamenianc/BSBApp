@@ -595,7 +595,10 @@ export function DisplaySettingsDialog({
                 }))
               }
             >
-              <span className="theme-tile__dot" style={{ backgroundColor: t.accent }} />
+              <span className="theme-tile__dot" style={{ borderColor: t.hairline }}>
+                <span style={{ backgroundColor: t.desk }} />
+                <span style={{ backgroundColor: t.accent }} />
+              </span>
               <span>{t.shortLabel}</span>
             </button>
           ))}

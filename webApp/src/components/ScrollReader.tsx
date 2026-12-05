@@ -7,6 +7,7 @@ import {
   type CrossRefPreview,
   type FootnoteEntity,
   type HighlightColorKey,
+  type HighlightItem,
   type HighlightStyleKey,
   POETRY_STYLES,
   type ReaderSettings,
@@ -26,6 +27,7 @@ export interface ReaderNavHandle {
 
 interface ScrollReaderProps {
   bookContent: BookContent;
+  loadedBooks: BookContent[];
   chapterNumber: number;
   targetVerse: number | null;
   scrollNonce: number;
@@ -41,7 +43,7 @@ interface ScrollReaderProps {
   archive: WebUserArchive;
   activeSelection: ActiveTextSelection | null;
   navRef?: React.MutableRefObject<ReaderNavHandle | null>;
-  onSelectVerseWord: (verse: number, wordIdx: number) => void;
+  onSelectVerseWord: (bookId: number, chapter: number, verse: number, wordIdx: number) => void;
   onSelectWholeVerse: () => void;
   onClearSelection: () => void;
   onApplyHighlight: (color: HighlightColorKey, style: HighlightStyleKey) => void;
@@ -51,6 +53,9 @@ interface ScrollReaderProps {
   onCopySelection: () => void;
   onPrevChapter: () => void;
   onNextChapter: () => void;
+  onEnsureNextBook: () => void;
+  onEnsurePrevBook: () => void;
+  onActiveScrollChapter: (bookId: number, chapter: number, scrollRatio: number) => void;
   onJumpTo: (bookId: number, chapter: number, verse?: number) => void;
   onScrollProgress: (ratio: number) => void;
   onPersistPosition: (pageIndex: number, scrollRatio: number) => void;
@@ -71,6 +76,41 @@ interface RenderPiece {
 }
 
 const COLUMN_GAP = 56;
+const SCROLL_K_NORMAL = 3.0;
+const SCROLL_K_CHAPTER_EXTRA = 7.5;
+
+function getChapterEndDampIntensity(el: HTMLElement, dir: 1 | -1, stepHintPx = 0): number {
+  const elRect = el.getBoundingClientRect();
+  const vpH = el.clientHeight;
+  if (vpH <= 0) return 0;
+  const zonePx = Math.max(48, Math.min(136, vpH * 0.24));
+  const chapters = el.querySelectorAll<HTMLElement>('.scroll-chapter-section');
+  if (chapters.length <= 1) return 0;
+
+  let maxIntensity = 0;
+  if (dir > 0) {
+    const zoneTop = vpH - zonePx;
+    const lastIdx = chapters.length - 1;
+    for (let i = 0; i < lastIdx; i++) {
+      const endY = chapters[i].getBoundingClientRect().bottom - elRect.top - stepHintPx * 0.5;
+      if (endY >= zoneTop && endY <= vpH) {
+        const t = (endY - zoneTop) / zonePx;
+        const intensity = Math.sin(Math.PI * t);
+        if (intensity > maxIntensity) maxIntensity = intensity;
+      }
+    }
+  } else {
+    for (let i = 1; i < chapters.length; i++) {
+      const seamY = chapters[i].getBoundingClientRect().top - elRect.top + stepHintPx * 0.5;
+      if (seamY >= 0 && seamY <= zonePx) {
+        const t = seamY / zonePx;
+        const intensity = Math.sin(Math.PI * t);
+        if (intensity > maxIntensity) maxIntensity = intensity;
+      }
+    }
+  }
+  return maxIntensity;
+}
 
 function isMobilePortraitViewport(): boolean {
   if (typeof window === 'undefined') return false;
@@ -83,6 +123,7 @@ function isMobilePortraitViewport(): boolean {
 
 export function ScrollReader({
   bookContent,
+  loadedBooks,
   chapterNumber,
   targetVerse,
   scrollNonce,
@@ -108,6 +149,9 @@ export function ScrollReader({
   onCopySelection,
   onPrevChapter,
   onNextChapter,
+  onEnsureNextBook,
+  onEnsurePrevBook,
+  onActiveScrollChapter,
   onJumpTo,
   onScrollProgress,
   onPersistPosition,
@@ -115,6 +159,10 @@ export function ScrollReader({
   onStepFontSize,
 }: ScrollReaderProps) {
   const isPaginated = settings.readingMode === 'PAGINATED';
+  const effectiveLoadedBooks = useMemo(
+    () => (loadedBooks.length > 0 ? loadedBooks : [bookContent]),
+    [loadedBooks, bookContent],
+  );
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const scrollColRef = useRef<HTMLElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -124,9 +172,16 @@ export function ScrollReader({
   const pagSheenRef = useRef<HTMLDivElement | null>(null);
   const sheetAnimRef = useRef<Animation | null>(null);
   const sheenAnimRef = useRef<Animation | null>(null);
+  const touchFlingRafRef = useRef<number | null>(null);
 
   const fontSizeRef = useRef(settings.fontSizeSp);
   fontSizeRef.current = settings.fontSizeSp;
+  const onEnsureNextBookRef = useRef(onEnsureNextBook);
+  onEnsureNextBookRef.current = onEnsureNextBook;
+  const onEnsurePrevBookRef = useRef(onEnsurePrevBook);
+  onEnsurePrevBookRef.current = onEnsurePrevBook;
+  const onActiveScrollChapterRef = useRef(onActiveScrollChapter);
+  onActiveScrollChapterRef.current = onActiveScrollChapter;
 
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
@@ -151,6 +206,19 @@ export function ScrollReader({
   const scrollSaveTimerRef = useRef<number | null>(null);
   const restoredScrollKeyRef = useRef('');
   const pendingLandingRef = useRef<{ key: string; edge: 'restore' | 'start' | 'end' } | null>(null);
+  const prevSectionOffsetsRef = useRef<Map<number, number>>(new Map());
+  const handledScrollNonceRef = useRef<number>(-1);
+  const lastReportedChapterRef = useRef<{ bookId: number; chapter: number }>({
+    bookId: bookContent.book.id,
+    chapter: chapterNumber,
+  });
+
+  const checkInfiniteBounds = useCallback((el: HTMLElement) => {
+    const nearBottom = el.scrollHeight - (el.scrollTop + el.clientHeight) < Math.max(700, el.clientHeight * 1.5);
+    const nearTop = el.scrollTop < Math.max(600, el.clientHeight * 1.3);
+    if (nearBottom) onEnsureNextBookRef.current();
+    if (nearTop) onEnsurePrevBookRef.current();
+  }, []);
 
   useEffect(() => {
     setHighlightStyle(settings.lastHighlightStyle);
@@ -330,11 +398,12 @@ export function ScrollReader({
     triggerTurn3D(chapterEnterDir, 'chapter');
   }, [chapterAnimNonce, chapterEnterDir, triggerTurn3D]);
 
-  // Synchronously position before paint on chapter/mode/target changes so there is zero backward slide
+  // Synchronously position before paint on explicit navigation or mode switch (never on natural scroll!)
   useLayoutEffect(() => {
     const chapterKey = `${bookContent.book.id}:${chapterNumber}:${scrollNonce}`;
 
     if (isPaginated) {
+      handledScrollNonceRef.current = -1;
       const flow = pagFlowRef.current;
       if (flow) flow.style.transition = 'none';
       pendingLandingRef.current = { key: chapterKey, edge: landingEdge };
@@ -385,28 +454,73 @@ export function ScrollReader({
       };
     }
 
-    // Scroll mode restore or jump to verse
+    // Continuous scroll mode: only jump programmatically on explicit scrollNonce changes or mode entry
     const el = scrollerRef.current;
     if (!el) return;
-    if (targetVerse && targetVerse > 1) {
-      const targetEl = el.querySelector(`[data-verse="${targetVerse}"]`);
+    if (handledScrollNonceRef.current === scrollNonce && restoredScrollKeyRef.current !== '') {
+      return;
+    }
+    handledScrollNonceRef.current = scrollNonce;
+    lastReportedChapterRef.current = { bookId: bookContent.book.id, chapter: chapterNumber };
+
+    const chSel = `[data-scroll-chapter="${bookContent.book.id}:${chapterNumber}"]`;
+    const chEl = el.querySelector(chSel) as HTMLElement | null;
+
+    if (targetVerse && targetVerse > 1 && chEl) {
+      const targetEl = chEl.querySelector(`[data-verse="${targetVerse}"]`);
       if (targetEl) {
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetEl.scrollIntoView({ behavior: 'auto', block: 'center' });
         restoredScrollKeyRef.current = chapterKey;
+        checkInfiniteBounds(el);
         return;
       }
     }
-    if (landingEdge === 'restore' && restoredScrollKeyRef.current !== chapterKey && initialScrollRatio > 0.01) {
-      requestAnimationFrame(() => {
-        const max = Math.max(0, el.scrollHeight - el.clientHeight);
-        el.scrollTo({ top: max * initialScrollRatio, behavior: 'auto' });
-      });
+
+    if (chEl) {
+      const elRect = el.getBoundingClientRect();
+      const chTop = chEl.getBoundingClientRect().top - elRect.top + el.scrollTop;
+      if (landingEdge === 'restore' && restoredScrollKeyRef.current !== chapterKey && initialScrollRatio > 0.01) {
+        el.scrollTo({ top: chTop + chEl.offsetHeight * initialScrollRatio, behavior: 'auto' });
+      } else if (chapterNumber === 1 && bookContent.book.id === effectiveLoadedBooks[0]?.book.id) {
+        el.scrollTo({ top: 0, behavior: 'auto' });
+      } else {
+        el.scrollTo({ top: Math.max(0, chTop - 24), behavior: 'auto' });
+      }
     } else {
       el.scrollTo({ top: 0, behavior: 'auto' });
     }
     restoredScrollKeyRef.current = chapterKey;
+    checkInfiniteBounds(el);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookContent.book.id, chapterNumber, targetVerse, scrollNonce, isPaginated]);
+  }, [scrollNonce, isPaginated, targetVerse, bookContent.book.id, chapterNumber]);
+
+  // Preserve exact scroll position when books are prepended or evicted above the viewport
+  useLayoutEffect(() => {
+    if (isPaginated) {
+      prevSectionOffsetsRef.current.clear();
+      return;
+    }
+    const el = scrollerRef.current;
+    if (!el) return;
+    const sections = el.querySelectorAll<HTMLElement>('.scroll-book-section[data-book-id]');
+    const prevOffsets = prevSectionOffsetsRef.current;
+    if (prevOffsets.size > 0) {
+      for (const sec of sections) {
+        const bId = Number(sec.dataset.bookId);
+        const oldTop = prevOffsets.get(bId);
+        if (oldTop != null && sec.offsetTop !== oldTop) {
+          el.scrollTop += sec.offsetTop - oldTop;
+          break;
+        }
+      }
+    }
+    const nextOffsets = new Map<number, number>();
+    for (const sec of sections) {
+      nextOffsets.set(Number(sec.dataset.bookId), sec.offsetTop);
+    }
+    prevSectionOffsetsRef.current = nextOffsets;
+    checkInfiniteBounds(el);
+  }, [effectiveLoadedBooks, isPaginated, checkInfiniteBounds]);
 
   const goNextPage = useCallback(() => {
     pendingLandingRef.current = null;
@@ -457,7 +571,7 @@ export function ScrollReader({
     };
   }, [navRef, goNextPage, goPrevPage]);
 
-  // Unified Wheel + Pinch + Horizontal Swipe handler across the whole stage
+  // Unified Wheel + Pinch + Horizontal Swipe + Chapter-End Deceleration across the stage
   useEffect(() => {
     const el = isPaginated ? pagStageRef.current : scrollerRef.current;
     if (!el) return;
@@ -465,6 +579,49 @@ export function ScrollReader({
     let pinchStartDist: number | null = null;
     let pinchStartFont = fontSizeRef.current;
     let swipeStart: { x: number; y: number } | null = null;
+    let touchPan: {
+      startX: number;
+      startY: number;
+      lastY: number;
+      panning: boolean;
+      samples: Array<{ y: number; t: number }>;
+    } | null = null;
+
+    const stopTouchFling = () => {
+      if (touchFlingRafRef.current != null) {
+        cancelAnimationFrame(touchFlingRafRef.current);
+        touchFlingRafRef.current = null;
+      }
+    };
+
+    const startTouchFling = (initialVelocity: number) => {
+      stopTouchFling();
+      let velocity = initialVelocity;
+      let lastTime = performance.now();
+      const step = (now: number) => {
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+        lastTime = now;
+        const speed = Math.abs(velocity);
+        if (speed < 18) {
+          touchFlingRafRef.current = null;
+          return;
+        }
+        const dir: 1 | -1 = velocity > 0 ? 1 : -1;
+        const intensity = getChapterEndDampIntensity(el, dir);
+        const k = SCROLL_K_NORMAL + SCROLL_K_CHAPTER_EXTRA * intensity;
+        const factor = Math.exp(-k * dt);
+        const dist = (velocity / k) * (1 - factor);
+        const prevTop = el.scrollTop;
+        el.scrollTop = prevTop + dist;
+        if (Math.abs(el.scrollTop - prevTop) < 0.25 && Math.abs(dist) > 0.5) {
+          touchFlingRafRef.current = null;
+          return;
+        }
+        velocity *= factor;
+        touchFlingRafRef.current = requestAnimationFrame(step);
+      };
+      touchFlingRafRef.current = requestAnimationFrame(step);
+    };
 
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
@@ -482,10 +639,25 @@ export function ScrollReader({
         wheelCooldownRef.current = now;
         if (mag > 0) goNextPage();
         else goPrevPage();
+        return;
+      }
+
+      stopTouchFling();
+      if (Math.abs(e.deltaY) >= Math.abs(e.deltaX) && e.deltaY !== 0) {
+        const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? el.clientHeight : 1;
+        const rawDelta = e.deltaY * unit;
+        const dir: 1 | -1 = rawDelta > 0 ? 1 : -1;
+        const intensity = getChapterEndDampIntensity(el, dir, Math.abs(rawDelta));
+        if (intensity > 0.001) {
+          e.preventDefault();
+          const scale = 1 - 0.68 * intensity;
+          el.scrollTop += rawDelta * scale;
+        }
       }
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      stopTouchFling();
       if (e.touches.length === 2) {
         pinchStartDist = Math.hypot(
           e.touches[0].clientX - e.touches[1].clientX,
@@ -493,9 +665,22 @@ export function ScrollReader({
         );
         pinchStartFont = fontSizeRef.current;
         swipeStart = null;
+        touchPan = null;
       } else if (e.touches.length === 1 && isPaginated) {
         pinchStartDist = null;
         swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        touchPan = null;
+      } else if (e.touches.length === 1 && !isPaginated) {
+        pinchStartDist = null;
+        swipeStart = null;
+        const t = e.touches[0];
+        touchPan = {
+          startX: t.clientX,
+          startY: t.clientY,
+          lastY: t.clientY,
+          panning: false,
+          samples: [{ y: t.clientY, t: performance.now() }],
+        };
       }
     };
 
@@ -508,6 +693,35 @@ export function ScrollReader({
         );
         const ratio = dist / Math.max(10, pinchStartDist);
         onStepFontSize(Math.round(pinchStartFont * ratio));
+        return;
+      }
+      if (e.touches.length === 1 && !isPaginated && touchPan) {
+        if (window.getSelection()?.toString()) {
+          touchPan = null;
+          return;
+        }
+        const t = e.touches[0];
+        const dx = t.clientX - touchPan.startX;
+        const dyTotal = t.clientY - touchPan.startY;
+        if (!touchPan.panning) {
+          if (Math.abs(dyTotal) > 6 && Math.abs(dyTotal) > Math.abs(dx)) {
+            touchPan.panning = true;
+          } else if (Math.abs(dx) > 10) {
+            touchPan = null;
+            return;
+          } else {
+            return;
+          }
+        }
+        if (e.cancelable) e.preventDefault();
+        const dy = touchPan.lastY - t.clientY;
+        touchPan.lastY = t.clientY;
+        el.scrollTop += dy;
+        const now = performance.now();
+        touchPan.samples.push({ y: t.clientY, t: now });
+        while (touchPan.samples.length > 2 && now - touchPan.samples[0].t > 110) {
+          touchPan.samples.shift();
+        }
       }
     };
 
@@ -522,6 +736,24 @@ export function ScrollReader({
           if (dx < 0) goNextPage();
           else goPrevPage();
         }
+        return;
+      }
+      if (!isPaginated && e.touches.length === 0 && touchPan) {
+        const pan = touchPan;
+        touchPan = null;
+        if (pan.panning && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          const now = performance.now();
+          const recent = pan.samples.filter((s) => now - s.t <= 110);
+          if (recent.length >= 2) {
+            const dt = (recent[recent.length - 1].t - recent[0].t) / 1000;
+            if (dt > 0.008) {
+              const velocity = (recent[0].y - recent[recent.length - 1].y) / dt;
+              if (Math.abs(velocity) > 120) {
+                startTouchFling(velocity);
+              }
+            }
+          }
+        }
       }
     };
 
@@ -529,11 +761,14 @@ export function ScrollReader({
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
     return () => {
+      stopTouchFling();
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
     };
   }, [isPaginated, onStepFontSize, goNextPage, goPrevPage]);
 
@@ -542,33 +777,32 @@ export function ScrollReader({
     [bookContent, chapterNumber],
   );
 
-  const chapterHighlights = useMemo(
-    () =>
-      archive.highlights.filter(
-        (h) => h.bookId === bookContent.book.id && h.chapterNumber === chapterNumber,
-      ),
-    [archive.highlights, bookContent.book.id, chapterNumber],
-  );
-
-  const notesByVerse = useMemo(() => {
-    const map = new Map<number, string>();
-    for (const n of archive.notes) {
-      if (n.bookId === bookContent.book.id && n.chapterNumber === chapterNumber) {
-        map.set(n.verseNumber, n.body);
-      }
+  const highlightsByBookChapter = useMemo(() => {
+    const map = new Map<string, HighlightItem[]>();
+    for (const h of archive.highlights) {
+      const key = `${h.bookId}:${h.chapterNumber}`;
+      const list = map.get(key);
+      if (list) list.push(h);
+      else map.set(key, [h]);
     }
     return map;
-  }, [archive.notes, bookContent.book.id, chapterNumber]);
+  }, [archive.highlights]);
 
-  const bookmarkedVerses = useMemo(() => {
-    const set = new Set<number>();
+  const notesByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of archive.notes) {
+      map.set(`${n.bookId}:${n.chapterNumber}:${n.verseNumber}`, n.body);
+    }
+    return map;
+  }, [archive.notes]);
+
+  const bookmarkedKeys = useMemo(() => {
+    const set = new Set<string>();
     for (const b of archive.bookmarks) {
-      if (b.bookId === bookContent.book.id && b.chapterNumber === chapterNumber) {
-        set.add(b.verseNumber);
-      }
+      set.add(`${b.bookId}:${b.chapterNumber}:${b.verseNumber}`);
     }
     return set;
-  }, [archive.bookmarks, bookContent.book.id, chapterNumber]);
+  }, [archive.bookmarks]);
 
   // Load cross-references for active selection
   useEffect(() => {
@@ -577,9 +811,13 @@ export function ScrollReader({
       setXrefPreviews([]);
       return;
     }
-    setNoteDraft(notesByVerse.get(activeSelection.startVerse) ?? '');
+    setNoteDraft(
+      notesByKey.get(`${activeSelection.bookId}:${activeSelection.chapterNumber}:${activeSelection.startVerse}`) ?? '',
+    );
+    const selBook =
+      effectiveLoadedBooks.find((b) => b.book.id === activeSelection.bookId) ?? bookContent;
     const xrefs =
-      bookContent.crossRefsByVerse.get(
+      selBook.crossRefsByVerse.get(
         verseKey(activeSelection.chapterNumber, activeSelection.startVerse),
       ) ?? [];
     if (xrefs.length === 0) {
@@ -593,13 +831,46 @@ export function ScrollReader({
     return () => {
       cancelled = true;
     };
-  }, [activeSelection, bookContent, notesByVerse]);
+  }, [activeSelection, effectiveLoadedBooks, bookContent, notesByKey]);
 
   const handleScroll = () => {
     const el = scrollerRef.current;
     if (!el) return;
-    const max = Math.max(1, el.scrollHeight - el.clientHeight);
-    const ratio = Math.max(0, Math.min(1, el.scrollTop / max));
+    checkInfiniteBounds(el);
+
+    const elRect = el.getBoundingClientRect();
+    const anchorY = elRect.top + Math.min(110, el.clientHeight * 0.22);
+    const chapters = el.querySelectorAll<HTMLElement>('.scroll-chapter-section');
+    let activeChEl: HTMLElement | null = chapters[0] ?? null;
+    for (const chEl of chapters) {
+      const rect = chEl.getBoundingClientRect();
+      if (rect.top <= anchorY) {
+        activeChEl = chEl;
+      } else {
+        break;
+      }
+    }
+
+    let ratio = 0;
+    if (activeChEl) {
+      const chRect = activeChEl.getBoundingClientRect();
+      ratio = Math.max(0, Math.min(1, (anchorY - chRect.top) / Math.max(1, chRect.height)));
+      const bId = Number(activeChEl.dataset.bookId);
+      const chNum = Number(activeChEl.dataset.chapter);
+      if (
+        Number.isFinite(bId) &&
+        Number.isFinite(chNum) &&
+        (lastReportedChapterRef.current.bookId !== bId ||
+          lastReportedChapterRef.current.chapter !== chNum)
+      ) {
+        lastReportedChapterRef.current = { bookId: bId, chapter: chNum };
+        onActiveScrollChapterRef.current(bId, chNum, Number(ratio.toFixed(4)));
+      }
+    } else {
+      const max = Math.max(1, el.scrollHeight - el.clientHeight);
+      ratio = Math.max(0, Math.min(1, el.scrollTop / max));
+    }
+
     onScrollProgress(ratio);
     if (scrollSaveTimerRef.current) window.clearTimeout(scrollSaveTimerRef.current);
     scrollSaveTimerRef.current = window.setTimeout(() => {
@@ -607,12 +878,13 @@ export function ScrollReader({
     }, 220);
   };
 
-  const renderBlockContent = (block: BlockEntity) => {
+  const renderBlockContent = (block: BlockEntity, bc: BookContent = bookContent) => {
     const text = block.text;
     const len = text.length;
-    const spans = bookContent.spansByBlock.get(block.id) ?? [];
-    const segs = bookContent.segmentsByBlock.get(block.id) ?? [];
-    const footnotes = bookContent.footnotesByBlock.get(block.id) ?? [];
+    const spans = bc.spansByBlock.get(block.id) ?? [];
+    const segs = bc.segmentsByBlock.get(block.id) ?? [];
+    const footnotes = bc.footnotesByBlock.get(block.id) ?? [];
+    const blockHighlights = highlightsByBookChapter.get(`${bc.book.id}:${block.chapterNumber}`) ?? [];
 
     const italic = new Uint8Array(len);
     const bold = new Uint8Array(len);
@@ -639,9 +911,9 @@ export function ScrollReader({
         Math.max(0, Math.min(seg.startChar, len)),
         Math.max(0, Math.min(seg.endChar, len)),
       );
-      const wordOffset = bookContent.wordOffsetForSegment(seg);
+      const wordOffset = bc.wordOffsetForSegment(seg);
 
-      for (const hl of chapterHighlights) {
+      for (const hl of blockHighlights) {
         const range = highlightWordRangeForVerse(hl, seg.verseNumber);
         if (!range) continue;
         const charRange = resolveSegmentCharRange(segText, wordOffset, range[0], range[1]);
@@ -657,8 +929,8 @@ export function ScrollReader({
 
       if (
         activeSelection &&
-        activeSelection.bookId === bookContent.book.id &&
-        activeSelection.chapterNumber === chapterNumber &&
+        activeSelection.bookId === bc.book.id &&
+        activeSelection.chapterNumber === block.chapterNumber &&
         seg.verseNumber >= activeSelection.startVerse &&
         seg.verseNumber <= activeSelection.endVerse
       ) {
@@ -692,8 +964,9 @@ export function ScrollReader({
       }
 
       const isStartOfVerse = seg.segmentIndex === 0;
-      const hasNote = isStartOfVerse && notesByVerse.has(seg.verseNumber);
-      const isBookmarked = isStartOfVerse && bookmarkedVerses.has(seg.verseNumber);
+      const vKey = `${bc.book.id}:${block.chapterNumber}:${seg.verseNumber}`;
+      const hasNote = isStartOfVerse && notesByKey.has(vKey);
+      const isBookmarked = isStartOfVerse && bookmarkedKeys.has(vKey);
 
       if (isStartOfVerse && (settings.showVerseNumbers || hasNote || isBookmarked)) {
         nodes.push(
@@ -701,7 +974,7 @@ export function ScrollReader({
             key={`vnum-${seg.id}`}
             data-verse={seg.verseNumber}
             className="verse-marker"
-            onClick={() => onSelectVerseWord(seg.verseNumber, 0)}
+            onClick={() => onSelectVerseWord(bc.book.id, block.chapterNumber, seg.verseNumber, 0)}
           >
             {settings.showVerseNumbers && <sup className="verse-num">{seg.verseNumber}</sup>}
             {isBookmarked && <span className="verse-dot verse-dot--bookmark" title="Bookmarked" />}
@@ -713,7 +986,7 @@ export function ScrollReader({
       }
 
       const segText = text.slice(segStart, segEnd);
-      const wordOffset = bookContent.wordOffsetForSegment(seg);
+      const wordOffset = bc.wordOffsetForSegment(seg);
       const tokens = tokenizeWords(segText);
       let segCursor = 0;
 
@@ -759,7 +1032,7 @@ export function ScrollReader({
             key={piece.key}
             className={cls}
             style={inlineStyle}
-            onClick={() => onSelectVerseWord(seg.verseNumber, wordOffset + tok.wordIndex)}
+            onClick={() => onSelectVerseWord(bc.book.id, block.chapterNumber, seg.verseNumber, wordOffset + tok.wordIndex)}
           >
             {piece.text}
           </span>,
@@ -801,58 +1074,61 @@ export function ScrollReader({
     return nodes;
   };
 
+  const renderBlocksList = (blocksList: BlockEntity[], bc: BookContent) => (
+    <div className={`scripture-blocks ${settings.justifyText ? 'is-justified' : ''}`}>
+      {blocksList.map((block) => {
+        if (block.isParallelRef) {
+          if (!settings.showSectionHeadings) return null;
+          return (
+            <p key={block.id} className="scripture-parallel-ref">
+              {block.text}
+            </p>
+          );
+        }
+        if (block.isHeading) {
+          if (!settings.showSectionHeadings) return null;
+          return (
+            <h2 key={block.id} className="scripture-section-heading">
+              {block.text}
+            </h2>
+          );
+        }
+        if (block.style === 'b') {
+          return <div key={block.id} className="scripture-stanza-break" />;
+        }
+        const isPoetry = POETRY_STYLES.has(block.style);
+        return (
+          <p
+            key={block.id}
+            className={`scripture-block style-${block.style} ${isPoetry ? 'is-poetry' : 'is-prose'}`}
+          >
+            {renderBlockContent(block, bc)}
+          </p>
+        );
+      })}
+    </div>
+  );
+
+  const renderBookMasthead = (bc: BookContent) => (
+    <header className="book-masthead">
+      <h1 className="book-masthead__title">{(bc.book.mt1 || bc.book.name).toUpperCase()}</h1>
+      {bc.book.mt2 &&
+        bc.book.mt2.toLowerCase() !== (bc.book.mt1 || bc.book.name).toLowerCase() && (
+          <p className="book-masthead__sub">{bc.book.mt2}</p>
+        )}
+      <div className="book-masthead__rule" />
+    </header>
+  );
+
   const scriptureBody = (
     <>
-      {chapterNumber === 1 && (
-        <header className="book-masthead">
-          <h1 className="book-masthead__title">
-            {(bookContent.book.mt1 || bookContent.book.name).toUpperCase()}
-          </h1>
-          {bookContent.book.mt2 &&
-            bookContent.book.mt2.toLowerCase() !==
-              (bookContent.book.mt1 || bookContent.book.name).toLowerCase() && (
-              <p className="book-masthead__sub">{bookContent.book.mt2}</p>
-            )}
-          <div className="book-masthead__rule" />
-        </header>
-      )}
+      {chapterNumber === 1 && renderBookMasthead(bookContent)}
 
       <div className="chapter-heading">
         <span className="chapter-heading__numeral">{chapterNumber}</span>
       </div>
 
-      <div className={`scripture-blocks ${settings.justifyText ? 'is-justified' : ''}`}>
-        {blocks.map((block) => {
-          if (block.isParallelRef) {
-            if (!settings.showSectionHeadings) return null;
-            return (
-              <p key={block.id} className="scripture-parallel-ref">
-                {block.text}
-              </p>
-            );
-          }
-          if (block.isHeading) {
-            if (!settings.showSectionHeadings) return null;
-            return (
-              <h2 key={block.id} className="scripture-section-heading">
-                {block.text}
-              </h2>
-            );
-          }
-          if (block.style === 'b') {
-            return <div key={block.id} className="scripture-stanza-break" />;
-          }
-          const isPoetry = POETRY_STYLES.has(block.style);
-          return (
-            <p
-              key={block.id}
-              className={`scripture-block style-${block.style} ${isPoetry ? 'is-poetry' : 'is-prose'}`}
-            >
-              {renderBlockContent(block)}
-            </p>
-          );
-        })}
-      </div>
+      {renderBlocksList(blocks, bookContent)}
     </>
   );
 
@@ -972,31 +1248,34 @@ export function ScrollReader({
               lineHeight: settings.lineHeightMultiplier,
             }}
           >
-            {scriptureBody}
-
-            <footer className="chapter-footer-nav">
-              <button
-                type="button"
-                className="editorial-btn"
-                disabled={!hasPrevChapter}
-                onClick={onPrevChapter}
+            {effectiveLoadedBooks.map((bc) => (
+              <section
+                key={bc.book.id}
+                data-book-id={bc.book.id}
+                className="scroll-book-section"
               >
-                <IconChevronLeft size={16} />
-                <span>Previous</span>
-              </button>
-              <span className="chapter-footer-nav__label">
-                {bookContent.book.shortName} {chapterNumber} / {bookContent.book.chapterCount}
-              </span>
-              <button
-                type="button"
-                className="editorial-btn"
-                disabled={!hasNextChapter}
-                onClick={onNextChapter}
-              >
-                <span>Next</span>
-                <IconChevronRight size={16} />
-              </button>
-            </footer>
+                {renderBookMasthead(bc)}
+                {Array.from({ length: bc.book.chapterCount }, (_, idx) => idx + 1).map((ch) => (
+                  <div
+                    key={`${bc.book.id}:${ch}`}
+                    data-scroll-chapter={`${bc.book.id}:${ch}`}
+                    data-book-id={bc.book.id}
+                    data-chapter={ch}
+                    className="scroll-chapter-section"
+                  >
+                    <div className="chapter-heading">
+                      <span className="chapter-heading__numeral">{ch}</span>
+                    </div>
+                    {renderBlocksList(bc.blocksForChapter(ch), bc)}
+                  </div>
+                ))}
+                <div className="book-end-ornament" aria-hidden="true">
+                  <span className="book-end-ornament__rule" />
+                  <span className="book-end-ornament__glyph">❦</span>
+                  <span className="book-end-ornament__rule" />
+                </div>
+              </section>
+            ))}
           </article>
         </div>
       )}
