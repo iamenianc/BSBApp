@@ -180,6 +180,9 @@ export class CodexScene {
   private scrollFactor = 0;
   private readingTiltEnabled = true;
   private portraitFocusSide: 'left' | 'right' = 'left';
+  private codexZoom = 1.0;
+  private codexPanX = 0;
+  private codexPanY = 0;
 
   // Texture tracking for clean disposal
   private managedTextures: THREE.Texture[] = [];
@@ -531,6 +534,39 @@ export class CodexScene {
 
   public setPortraitFocusSide(side: 'left' | 'right'): void {
     this.portraitFocusSide = side;
+    this.codexPanX = 0;
+    this.codexPanY = 0;
+    this.updateCameraTargets();
+  }
+
+  public setCodexZoom(zoom: number): void {
+    const clamped = Math.max(0.85, Math.min(1.85, zoom));
+    this.codexZoom = clamped;
+    if (clamped <= 1.02) {
+      this.codexPanX = 0;
+      this.codexPanY = 0;
+    } else {
+      const maxPanX = (clamped - 1) * 1.9;
+      const maxPanY = (clamped - 1) * 1.25;
+      this.codexPanX = Math.max(-maxPanX, Math.min(maxPanX, this.codexPanX));
+      this.codexPanY = Math.max(-maxPanY, Math.min(maxPanY, this.codexPanY));
+    }
+    this.updateCameraTargets();
+  }
+
+  public panCodexBy(deltaNormX: number, deltaNormY: number): void {
+    if (this.codexZoom <= 1.02) return;
+    const scale = 2.6 / this.codexZoom;
+    const maxPanX = (this.codexZoom - 1) * 1.9;
+    const maxPanY = (this.codexZoom - 1) * 1.25;
+    this.codexPanX = Math.max(-maxPanX, Math.min(maxPanX, this.codexPanX - deltaNormX * scale));
+    this.codexPanY = Math.max(-maxPanY, Math.min(maxPanY, this.codexPanY + deltaNormY * scale));
+    this.updateCameraTargets();
+  }
+
+  public resetCodexPan(): void {
+    this.codexPanX = 0;
+    this.codexPanY = 0;
     this.updateCameraTargets();
   }
 
@@ -727,21 +763,24 @@ export class CodexScene {
     const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
 
     if (this.mode === 'CODEX') {
+      const zoomDiv = Math.max(0.85, Math.min(1.85, this.codexZoom));
       if (aspect < 0.85) {
         // Portrait mobile: frame the single active 3D page cleanly at full width so text is crisp & uncropped
-        const focusX = this.portraitFocusSide === 'left' ? -this.pageW / 2 - 0.04 : this.pageW / 2 + 0.04;
+        const focusX =
+          (this.portraitFocusSide === 'left' ? -this.pageW / 2 - 0.04 : this.pageW / 2 + 0.04) +
+          this.codexPanX;
         const neededW = this.pageW + 0.28;
         const zByWidth = neededW / (2 * tanHalfFov * Math.max(0.35, aspect));
-        const baseZ = Math.max(6.2, Math.min(11.5, zByWidth));
-        this.camPosTarget.set(focusX, -0.1, baseZ);
-        this.camLookTarget.set(focusX, -0.08, 0);
+        const baseZ = Math.max(6.2, Math.min(11.5, zByWidth)) / zoomDiv;
+        this.camPosTarget.set(focusX, -0.1 + this.codexPanY, baseZ);
+        this.camLookTarget.set(focusX, -0.08 + this.codexPanY, 0);
       } else {
         // Landscape / Desktop: frame the full 2-page spread with generous breathing room
         const spreadW = this.pageW * 2 + 0.7;
         const zByWidth = spreadW / (2 * tanHalfFov * aspect);
-        const baseZ = Math.max(6.25, zByWidth);
-        this.camPosTarget.set(0, -0.16, baseZ);
-        this.camLookTarget.set(0, -0.12, 0);
+        const baseZ = Math.max(6.25, zByWidth) / zoomDiv;
+        this.camPosTarget.set(this.codexPanX, -0.16 + this.codexPanY, baseZ);
+        this.camLookTarget.set(this.codexPanX, -0.12 + this.codexPanY, 0);
       }
     } else if (this.mode === 'CANON') {
       const baseZ = aspect < 1.0 ? 11.2 : aspect < 1.35 ? 8.2 : 7.25;
@@ -823,9 +862,18 @@ export class CodexScene {
     }
   };
 
-  private handleCanvasClick = (): void => {
-    if (this.mode === 'CANON' && this.hoveredCanonBook) {
-      this.onCanonSelect?.(this.hoveredCanonBook);
+  private handleCanvasClick = (e: MouseEvent): void => {
+    if (this.mode === 'CANON' && this.canonBookMeshes.length > 0) {
+      // Always raycast on click/tap so mobile touch works without a preceding hover event
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      const ny = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+      this.raycaster.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
+      const hits = this.raycaster.intersectObjects(this.canonBookMeshes.map((b) => b.mesh));
+      const hitBook = (hits[0]?.object.userData?.book as BookEntity | undefined) ?? this.hoveredCanonBook;
+      if (hitBook) {
+        this.onCanonSelect?.(hitBook);
+      }
     }
   };
 

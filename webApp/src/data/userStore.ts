@@ -31,6 +31,14 @@ function normalizeArchive(raw: unknown): WebUserArchive {
       ...DEFAULT_SETTINGS,
       ...rawSettings,
       readingMode,
+      parallaxEnabled:
+        typeof rawSettings.parallaxEnabled === 'boolean'
+          ? rawSettings.parallaxEnabled
+          : DEFAULT_SETTINGS.parallaxEnabled,
+      codexZoom:
+        typeof rawSettings.codexZoom === 'number' && Number.isFinite(rawSettings.codexZoom)
+          ? Math.max(0.85, Math.min(1.85, rawSettings.codexZoom))
+          : DEFAULT_SETTINGS.codexZoom,
       lastRead: {
         ...DEFAULT_SETTINGS.lastRead,
         ...(rawSettings.lastRead ?? {}),

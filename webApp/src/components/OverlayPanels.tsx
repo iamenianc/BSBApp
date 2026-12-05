@@ -706,6 +706,20 @@ export function DisplaySettingsDialog({
           </label>
         </div>
       </div>
+
+      <div className="settings-section">
+        <h2 className="settings-label">Navigation & Shortcuts</h2>
+        <div className="shortcuts-grid">
+          <span><kbd>←</kbd> <kbd>→</kbd> / <kbd>Space</kbd> Turn page</span>
+          <span><kbd>[</kbd> <kbd>]</kbd> Prev / next chapter</span>
+          <span><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> Zoom / type size</span>
+          <span><kbd>/</kbd> or <kbd>Ctrl+K</kbd> Search</span>
+          <span><kbd>G</kbd> Books & 3D Canon</span>
+          <span><kbd>M</kbd> Switch Codex / Scroll</span>
+          <span><kbd>A</kbd> Archive · <kbd>T</kbd> Settings</span>
+          <span>Touch: Swipe to turn · Pinch or double-tap to zoom</span>
+        </div>
+      </div>
     </ModalDialog>
   );
 }

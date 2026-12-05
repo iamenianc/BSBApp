@@ -88,6 +88,7 @@ body,
 .three-stage--codex,
 .three-stage--canon {
   pointer-events: auto;
+  touch-action: none;
 }
 
 /* ---------------- Architectural Top Chrome ---------------- */
@@ -256,6 +257,23 @@ body,
   pointer-events: none;
 }
 
+.codex-gesture-surface {
+  position: absolute;
+  inset: 0;
+  bottom: 58px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: default;
+}
+
+.codex-gesture-surface.is-zoomed {
+  cursor: grab;
+}
+
+.codex-gesture-surface.is-zoomed:active {
+  cursor: grabbing;
+}
+
 .codex-edge {
   pointer-events: auto;
   position: absolute;
@@ -360,7 +378,8 @@ body,
     padding: 5px 7px;
   }
   .codex-status-strip__divider,
-  .codex-status-strip__meta + button + .codex-status-strip__divider + button {
+  .codex-zoom-group,
+  .codex-parallax-btn {
     display: none;
   }
 }
@@ -371,6 +390,7 @@ body,
   position: relative;
   flex: 1;
   overflow-y: auto;
+  touch-action: pan-y;
   padding: 44px 24px 120px;
 }
 
@@ -1117,6 +1137,30 @@ dialog::backdrop {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--bsb-ink-secondary);
+}
+
+@media (max-width: 560px) {
+  .shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.shortcuts-grid kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  border: 1px solid var(--bsb-hairline);
+  background: var(--bsb-surface-subtle);
+  color: var(--bsb-ink);
 }
 
 /* ---------------- Toast & Undo Bar ---------------- */

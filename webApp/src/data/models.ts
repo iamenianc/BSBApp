@@ -233,6 +233,8 @@ export interface ReaderSettings {
   canonOrder: CanonOrder;
   copyFormat: CopyFormat;
   chapterNumeralStyle: ChapterNumeralStyle;
+  parallaxEnabled: boolean;
+  codexZoom: number;
   lastRead: LastReadPosition;
 }
 
@@ -322,6 +324,8 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   canonOrder: 'PROTESTANT',
   copyFormat: 'WITH_CITATION',
   chapterNumeralStyle: 'MARGIN',
+  parallaxEnabled: true,
+  codexZoom: 1.0,
   lastRead: {
     bookId: 1,
     bookName: 'Genesis',

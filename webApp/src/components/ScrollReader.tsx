@@ -40,6 +40,7 @@ interface ScrollReaderProps {
   onNextChapter: () => void;
   onJumpTo: (bookId: number, chapter: number, verse?: number) => void;
   onScrollProgress: (ratio: number) => void;
+  onAdjustFontSize: (delta: number) => void;
 }
 
 interface RenderPiece {
@@ -77,8 +78,11 @@ export function ScrollReader({
   onNextChapter,
   onJumpTo,
   onScrollProgress,
+  onAdjustFontSize,
 }: ScrollReaderProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef(0);
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [activeFootnote, setActiveFootnote] = useState<FootnoteEntity | null>(null);
@@ -165,6 +169,54 @@ export function ScrollReader({
     const max = Math.max(1, el.scrollHeight - el.clientHeight);
     onScrollProgress(el.scrollTop / max);
   };
+
+  // Pinch-to-scale typography (2-finger mobile touch & desktop Ctrl+Wheel / trackpad pinch)
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      wheelAccumRef.current += -e.deltaY;
+      if (Math.abs(wheelAccumRef.current) >= 40) {
+        onAdjustFontSize(wheelAccumRef.current > 0 ? 1 : -1);
+        wheelAccumRef.current = 0;
+      }
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchStartDistRef.current = Math.hypot(dx, dy);
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartDistRef.current != null) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy);
+        const diff = dist - pinchStartDistRef.current;
+        if (Math.abs(diff) >= 26) {
+          e.preventDefault();
+          onAdjustFontSize(diff > 0 ? 1 : -1);
+          pinchStartDistRef.current = dist;
+        }
+      }
+    };
+    const onTouchEnd = () => {
+      pinchStartDistRef.current = null;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [onAdjustFontSize]);
 
   const renderBlockContent = (block: BlockEntity) => {
     const text = block.text;

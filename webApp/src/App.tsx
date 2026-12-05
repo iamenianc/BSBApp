@@ -126,7 +126,6 @@ export function App() {
 
   // Reader interaction state
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
-  const [tiltEnabled, setTiltEnabled] = useState(true);
   const [spreadIndex, setSpreadIndex] = useState(0);
   const [portraitSide, setPortraitSide] = useState<'left' | 'right'>('left');
   const [isPortrait, setIsPortrait] = useState(() => window.innerWidth / Math.max(1, window.innerHeight) < 0.85);
@@ -137,6 +136,26 @@ export function App() {
   }, []);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<UndoAction | null>(null);
+
+  const setCodexZoom = useCallback(
+    (nextZoom: number) => {
+      const clamped = Math.round(Math.max(0.85, Math.min(1.85, nextZoom)) * 100) / 100;
+      updateSettings((s) => ({ ...s, codexZoom: clamped }));
+      if (clamped <= 1.02) stageRef.current?.resetCodexPan();
+    },
+    [updateSettings],
+  );
+
+  const stepFontSize = useCallback(
+    (delta: number) => {
+      updateSettings((s) => {
+        const next = Math.max(14, Math.min(30, s.fontSizeSp + delta));
+        setToast(`Type size ${next}px`);
+        return { ...s, fontSizeSp: next };
+      });
+    },
+    [updateSettings],
+  );
 
   useEffect(() => {
     if (!toast && !pendingUndo) return;
@@ -253,6 +272,7 @@ export function App() {
       setTargetVerse(resolvedVerse);
       setSpreadIndex(0);
       setPortraitSide('left');
+      stageRef.current?.resetCodexPan();
       setScrollNonce((n) => n + 1);
       recordVisit(loaded.book.id, loaded.book.name, clampedCh, resolvedVerse ?? 1);
     },
@@ -321,6 +341,7 @@ export function App() {
   }, [codexPages.length, clampedSpreadIdx, spreadCount, renderSpreadCanvases]);
 
   const handleNextSpread = useCallback(() => {
+    stageRef.current?.resetCodexPan();
     if (isPortrait && portraitSide === 'left' && codexPages[clampedSpreadIdx * 2 + 1]) {
       setPortraitSide('right');
       return;
@@ -350,6 +371,7 @@ export function App() {
   }, [isPortrait, portraitSide, codexPages, clampedSpreadIdx, spreadCount, renderSpreadCanvases, stepChapter]);
 
   const handlePrevSpread = useCallback(() => {
+    stageRef.current?.resetCodexPan();
     if (isPortrait && portraitSide === 'right') {
       setPortraitSide('left');
       return;
@@ -417,27 +439,137 @@ export function App() {
     ? `Page ${Math.min(codexPages.length, activePageIdx + 1)} / ${Math.max(1, codexPages.length)}`
     : `Spread ${clampedSpreadIdx + 1} / ${spreadCount}`;
 
-  // Keyboard shortcuts
+  // Comprehensive desktop keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable;
+
+      // Global Cmd/Ctrl + K for Search
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPickerOpen(false);
+        setArchiveOpen(false);
+        setSettingsOpen(false);
+        setSearchOpen((v) => !v);
+        return;
+      }
+
+      if (isEditable) return;
       if (searchOpen || archiveOpen || settingsOpen) return;
 
       if (e.key === 'Escape') {
         if (activeSelection) setActiveSelection(null);
         else if (pickerOpen) setPickerOpen(false);
-      } else if (e.key === '/' && !pickerOpen) {
+        return;
+      }
+
+      if (e.altKey && e.key === 'ArrowLeft' && backStack.length > 0) {
         e.preventDefault();
-        setSearchOpen(true);
-      } else if (e.key === 'ArrowRight' && !pickerOpen) {
-        e.preventDefault();
-        if (settings.readingMode === 'CODEX') handleNextSpread();
-        else stepChapter(1);
-      } else if (e.key === 'ArrowLeft' && !pickerOpen) {
-        e.preventDefault();
-        if (settings.readingMode === 'CODEX') handlePrevSpread();
-        else stepChapter(-1);
+        const last = backStack[backStack.length - 1];
+        setBackStack((prev) => prev.slice(0, -1));
+        navigateTo(last.bookId, last.chapterNumber, last.verseNumber, false);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      switch (e.key) {
+        case '/':
+          if (!pickerOpen) {
+            e.preventDefault();
+            setSearchOpen(true);
+          }
+          break;
+        case 'g':
+        case 'b':
+          e.preventDefault();
+          setPickerOpen((v) => !v);
+          break;
+        case 'm':
+          e.preventDefault();
+          setPickerOpen(false);
+          updateSettings((s) => ({
+            ...s,
+            readingMode: s.readingMode === 'CODEX' ? 'SCROLL' : 'CODEX',
+          }));
+          break;
+        case 'a':
+          e.preventDefault();
+          setArchiveOpen(true);
+          break;
+        case 't':
+          e.preventDefault();
+          setSettingsOpen(true);
+          break;
+        case '[':
+          if (!pickerOpen) {
+            e.preventDefault();
+            stepChapter(-1);
+          }
+          break;
+        case ']':
+          if (!pickerOpen) {
+            e.preventDefault();
+            stepChapter(1);
+          }
+          break;
+        case 'ArrowRight':
+          if (!pickerOpen) {
+            e.preventDefault();
+            if (settings.readingMode === 'CODEX') handleNextSpread();
+            else stepChapter(1);
+          }
+          break;
+        case 'ArrowLeft':
+          if (!pickerOpen) {
+            e.preventDefault();
+            if (settings.readingMode === 'CODEX') handlePrevSpread();
+            else stepChapter(-1);
+          }
+          break;
+        case 'PageDown':
+          if (!pickerOpen && settings.readingMode === 'CODEX') {
+            e.preventDefault();
+            handleNextSpread();
+          }
+          break;
+        case 'PageUp':
+          if (!pickerOpen && settings.readingMode === 'CODEX') {
+            e.preventDefault();
+            handlePrevSpread();
+          }
+          break;
+        case ' ':
+          if (!pickerOpen && settings.readingMode === 'CODEX') {
+            e.preventDefault();
+            if (e.shiftKey) handlePrevSpread();
+            else handleNextSpread();
+          }
+          break;
+        case '+':
+        case '=':
+          if (!pickerOpen) {
+            e.preventDefault();
+            if (settings.readingMode === 'CODEX') setCodexZoom(settings.codexZoom + 0.15);
+            else stepFontSize(1);
+          }
+          break;
+        case '-':
+          if (!pickerOpen) {
+            e.preventDefault();
+            if (settings.readingMode === 'CODEX') setCodexZoom(settings.codexZoom - 0.15);
+            else stepFontSize(-1);
+          }
+          break;
+        case '0':
+          if (!pickerOpen) {
+            e.preventDefault();
+            if (settings.readingMode === 'CODEX') setCodexZoom(1.0);
+            else updateSettings((s) => ({ ...s, fontSizeSp: 19 }));
+          }
+          break;
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -448,10 +580,16 @@ export function App() {
     settingsOpen,
     activeSelection,
     pickerOpen,
+    backStack,
     settings.readingMode,
+    settings.codexZoom,
     handleNextSpread,
     handlePrevSpread,
     stepChapter,
+    navigateTo,
+    updateSettings,
+    setCodexZoom,
+    stepFontSize,
   ]);
 
   // Word selection in Scroll Reader
@@ -586,7 +724,8 @@ export function App() {
         books={books}
         currentBookId={bookContent?.book.id ?? 1}
         visitedChaptersByBook={archive.visitedChaptersByBook}
-        tiltEnabled={tiltEnabled}
+        tiltEnabled={settings.parallaxEnabled}
+        codexZoom={settings.codexZoom}
         portraitFocusSide={portraitSide}
         onCanonHover={setHoveredCanon}
         onCanonSelect={(book) => setSelectedBookForChapters(book)}
@@ -719,10 +858,15 @@ export function App() {
             chapterNumber={currentChapter}
             positionLabel={codexPositionLabel}
             verseRangeLabel={verseRangeLabel}
-            tiltEnabled={tiltEnabled}
+            tiltEnabled={settings.parallaxEnabled}
+            codexZoom={settings.codexZoom}
+            onChangeZoom={setCodexZoom}
+            onPanDelta={(dx, dy) => stageRef.current?.panCodexBy(dx, dy)}
             onPrevSpread={handlePrevSpread}
             onNextSpread={handleNextSpread}
-            onToggleTilt={() => setTiltEnabled((v) => !v)}
+            onToggleTilt={() =>
+              updateSettings((s) => ({ ...s, parallaxEnabled: !s.parallaxEnabled }))
+            }
             onSwitchToScroll={() => updateSettings((s) => ({ ...s, readingMode: 'SCROLL' }))}
           />
         )}
@@ -772,6 +916,7 @@ export function App() {
             onNextChapter={() => stepChapter(1)}
             onJumpTo={(bId, ch, v) => navigateTo(bId, ch, v, true)}
             onScrollProgress={(ratio) => stageRef.current?.setScrollFactor(ratio)}
+            onAdjustFontSize={stepFontSize}
           />
         )}
       </main>

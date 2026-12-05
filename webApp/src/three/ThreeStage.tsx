@@ -11,6 +11,8 @@ import {
 export interface ThreeStageHandle {
   triggerPageTurn: CodexScene['triggerPageTurn'];
   setScrollFactor: (factor: number) => void;
+  panCodexBy: (dx: number, dy: number) => void;
+  resetCodexPan: () => void;
 }
 
 interface ThreeStageProps {
@@ -22,6 +24,7 @@ interface ThreeStageProps {
   currentBookId: number;
   visitedChaptersByBook: Record<number, number[]>;
   tiltEnabled: boolean;
+  codexZoom?: number;
   portraitFocusSide?: 'left' | 'right';
   onCanonHover?: (hover: CanonBookHover | null) => void;
   onCanonSelect?: (book: BookEntity) => void;
@@ -37,6 +40,7 @@ export function ThreeStage({
   currentBookId,
   visitedChaptersByBook,
   tiltEnabled,
+  codexZoom = 1.0,
   portraitFocusSide = 'left',
   onCanonHover,
   onCanonSelect,
@@ -55,6 +59,8 @@ export function ThreeStage({
       stageRef.current = {
         triggerPageTurn: scene.triggerPageTurn.bind(scene),
         setScrollFactor: scene.setScrollFactor.bind(scene),
+        panCodexBy: scene.panCodexBy.bind(scene),
+        resetCodexPan: scene.resetCodexPan.bind(scene),
       };
     }
 
@@ -82,6 +88,10 @@ export function ThreeStage({
   useEffect(() => {
     sceneRef.current?.setPortraitFocusSide(portraitFocusSide);
   }, [portraitFocusSide]);
+
+  useEffect(() => {
+    sceneRef.current?.setCodexZoom(codexZoom);
+  }, [codexZoom]);
 
   useEffect(() => {
     if (spreadTextures) {
