@@ -239,6 +239,7 @@ export interface ReaderSettings {
   fontSizeSp: number;
   lineHeightMultiplier: number;
   marginScale: number;
+  windowWidthPercent: number;
   readingMode: ReadingMode;
   redLetterEnabled: boolean;
   justifyText: boolean;
@@ -335,6 +336,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   fontSizeSp: 19,
   lineHeightMultiplier: 1.62,
   marginScale: 1.0,
+  windowWidthPercent: 70,
   readingMode: 'PAGINATED',
   redLetterEnabled: true,
   justifyText: true,

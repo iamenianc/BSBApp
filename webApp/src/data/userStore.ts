@@ -32,6 +32,11 @@ function normalizeArchive(raw: unknown): WebUserArchive {
       ...DEFAULT_SETTINGS,
       ...rawSettings,
       readingMode,
+      windowWidthPercent:
+        typeof rawSettings.windowWidthPercent === 'number' &&
+        Number.isFinite(rawSettings.windowWidthPercent)
+          ? Math.max(40, Math.min(100, Math.round(rawSettings.windowWidthPercent)))
+          : DEFAULT_SETTINGS.windowWidthPercent,
       parallaxEnabled:
         typeof rawSettings.parallaxEnabled === 'boolean'
           ? rawSettings.parallaxEnabled

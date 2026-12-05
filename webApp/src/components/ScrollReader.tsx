@@ -690,6 +690,7 @@ export function ScrollReader({
     settings.fontSizeSp,
     settings.lineHeightMultiplier,
     settings.marginScale,
+    settings.windowWidthPercent,
     settings.fontChoice,
     settings.showSectionHeadings,
     settings.showVerseNumbers,
@@ -1772,7 +1773,7 @@ export function ScrollReader({
     setScrubChapterIndex(null);
   };
 
-  const maxColWidthPx = Math.round(740 - settings.marginScale * 110);
+  const widthPct = Math.max(40, Math.min(100, settings.windowWidthPercent ?? 70));
   const padX = Math.round(22 + settings.marginScale * 26);
   const isSelBookmarked = activeSelection
     ? archive.bookmarks.some(
@@ -1822,7 +1823,7 @@ export function ScrollReader({
             ref={sheetRef}
             className="paginated-sheet"
             style={{
-              maxWidth: isTwoCol ? `${Math.round(1180 - settings.marginScale * 100)}px` : '680px',
+              maxWidth: isTwoCol ? `min(100%, ${widthPct}vw)` : `min(100%, ${Math.max(55, widthPct)}vw)`,
               paddingLeft: `${padX}px`,
               paddingRight: `${padX}px`,
             }}
@@ -1911,7 +1912,7 @@ export function ScrollReader({
             ref={scrollColRef}
             className="scroll-reader__column"
             style={{
-              maxWidth: `${Math.max(460, maxColWidthPx)}px`,
+              maxWidth: `min(100%, ${widthPct}vw)`,
               fontSize: `${settings.fontSizeSp}px`,
               lineHeight: settings.lineHeightMultiplier,
             }}

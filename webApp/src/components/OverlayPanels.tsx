@@ -1124,6 +1124,52 @@ export function DisplaySettingsDialog({
                 </button>
               </div>
             </div>
+
+            <div className="slider-control">
+              <div className="slider-control__head">
+                <span>Window Width</span>
+                <span className="slider-control__val">{settings.windowWidthPercent}%</span>
+              </div>
+              <div className="slider-control__track">
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Decrease window width"
+                  onClick={() =>
+                    onUpdate((s) => ({
+                      ...s,
+                      windowWidthPercent: Math.max(40, s.windowWidthPercent - 5),
+                    }))
+                  }
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  aria-label="Window Width percentage"
+                  min={40}
+                  max={100}
+                  step={5}
+                  value={settings.windowWidthPercent}
+                  onChange={(e) =>
+                    onUpdate((s) => ({ ...s, windowWidthPercent: Number(e.target.value) }))
+                  }
+                />
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Increase window width"
+                  onClick={() =>
+                    onUpdate((s) => ({
+                      ...s,
+                      windowWidthPercent: Math.min(100, s.windowWidthPercent + 5),
+                    }))
+                  }
+                >
+                  +
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="settings-section settings-toggles">
