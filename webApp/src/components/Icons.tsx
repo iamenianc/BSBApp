@@ -136,3 +136,30 @@ export function IconNote({ size = 16, className }: IconProps) {
     </svg>
   );
 }
+
+export function IconChevronDown({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <polyline points="4 9 12 17 20 9" />
+    </svg>
+  );
+}
+
+export function IconTrash({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6v14H5V6" />
+      <path d="M8 6V4h8v2" />
+    </svg>
+  );
+}
+
+export function IconPen({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}

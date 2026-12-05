@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  type BookmarkItem,
   DEFAULT_ARCHIVE,
   DEFAULT_SETTINGS,
   type HighlightColorKey,
@@ -318,6 +319,23 @@ export function useUserArchive() {
     [],
   );
 
+  const removeBookmark = useCallback((verseId: number): BookmarkItem | null => {
+    let removed: BookmarkItem | null = null;
+    setArchive((cur) => {
+      removed = cur.bookmarks.find((b) => b.verseId === verseId) ?? null;
+      if (!removed) return cur;
+      return { ...cur, bookmarks: cur.bookmarks.filter((b) => b.verseId !== verseId) };
+    });
+    return removed;
+  }, []);
+
+  const restoreBookmark = useCallback((item: BookmarkItem) => {
+    setArchive((cur) => ({
+      ...cur,
+      bookmarks: [...cur.bookmarks.filter((b) => b.verseId !== item.verseId), item],
+    }));
+  }, []);
+
   const exportJson = useCallback(() => JSON.stringify(archive, null, 2), [archive]);
 
   const importJson = useCallback((raw: string): boolean => {
@@ -368,6 +386,8 @@ export function useUserArchive() {
     removeNote,
     restoreNote,
     toggleBookmark,
+    removeBookmark,
+    restoreBookmark,
     exportJson,
     importJson,
     exportMarkdown,

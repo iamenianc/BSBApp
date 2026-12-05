@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { bibleRepo } from '../data/bibleRepository';
 import type {
   ArchiveTab,
+  BookContent,
   BookEntity,
   CanonOrder,
+  ChapterNumeralStyle,
   CopyFormat,
   ReaderSettings,
+  ReadingMode,
   SearchResultItem,
   SearchScopeFilter,
   TestamentFilter,
@@ -118,6 +121,13 @@ interface BooksDialogProps {
   onClose: () => void;
 }
 
+const TANAKH_SECTION_LABELS: Record<string, string> = {
+  Torah: 'TORAH (LAW)',
+  Prophets: "NEVI'IM (PROPHETS)",
+  Writings: 'KETUVIM (WRITINGS)',
+  NT: 'NEW TESTAMENT',
+};
+
 export function BooksDialog({
   open,
   books,
@@ -133,28 +143,117 @@ export function BooksDialog({
   onClose,
 }: BooksDialogProps) {
   const [jumpQuery, setJumpQuery] = useState('');
+  const [parsedJump, setParsedJump] = useState<{ book: BookEntity; chapter: number; verse: number } | null>(null);
   const [selectedBookId, setSelectedBookId] = useState<number>(currentBookId);
+  const [tanakhFilter, setTanakhFilter] = useState<string>('ALL');
+  const [twoColBooks, setTwoColBooks] = useState(false);
+  const [paneTab, setPaneTab] = useState<'CHAPTERS' | 'SECTIONS'>('CHAPTERS');
+  const [pickVerseMode, setPickVerseMode] = useState(false);
+  const [verseGridChapter, setVerseGridChapter] = useState<number | null>(null);
+  const [selectedBookContent, setSelectedBookContent] = useState<BookContent | null>(null);
 
   useEffect(() => {
-    if (open) setSelectedBookId(currentBookId);
+    if (open) {
+      setSelectedBookId(currentBookId);
+      setVerseGridChapter(null);
+      setPaneTab('CHAPTERS');
+    }
   }, [open, currentBookId]);
 
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = jumpQuery.trim();
+    if (!trimmed) {
+      setParsedJump(null);
+      return;
+    }
+    let cancelled = false;
+    bibleRepo.parseReference(trimmed).then((res) => {
+      if (!cancelled) setParsedJump(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, jumpQuery]);
+
+  useEffect(() => {
+    if (!open || !selectedBookId) return;
+    let cancelled = false;
+    bibleRepo.getBookContent(selectedBookId).then((bc) => {
+      if (!cancelled) setSelectedBookContent(bc);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, selectedBookId]);
+
   const filteredBooks = useMemo(() => {
-    if (filterTestament === 'ALL') return books;
-    return books.filter((b) => b.testament === filterTestament);
-  }, [books, filterTestament]);
+    let base = books;
+    if (canonOrder === 'TANAKH' && tanakhFilter !== 'ALL') {
+      base = base.filter((b) =>
+        tanakhFilter === 'NT' ? b.testament === 'NT' : b.tanakhSection === tanakhFilter,
+      );
+    } else if (canonOrder === 'PROTESTANT' && filterTestament !== 'ALL') {
+      base = base.filter((b) => b.testament === filterTestament);
+    }
+    const q = jumpQuery.trim().toLowerCase();
+    if (q) {
+      const bookWord = q.replace(/\s+\d.*$/, '').trim();
+      if (bookWord) {
+        base = base.filter(
+          (b) =>
+            b.name.toLowerCase().includes(bookWord) ||
+            b.shortName.toLowerCase().includes(bookWord) ||
+            b.code.toLowerCase() === bookWord,
+        );
+      }
+    }
+    return base;
+  }, [books, canonOrder, tanakhFilter, filterTestament, jumpQuery]);
 
   const activeBook =
     books.find((b) => b.id === selectedBookId) ?? filteredBooks[0] ?? books[0] ?? null;
 
+  const bookSections = useMemo(
+    () => (selectedBookContent && selectedBookContent.book.id === activeBook?.id ? bibleRepo.getBookSections(selectedBookContent) : []),
+    [selectedBookContent, activeBook?.id],
+  );
+
+  const groupedBooks = useMemo(() => {
+    const groups: Array<{ label: string; items: BookEntity[] }> = [];
+    for (const b of filteredBooks) {
+      const label =
+        canonOrder === 'TANAKH'
+          ? b.testament === 'NT'
+            ? 'NEW TESTAMENT'
+            : TANAKH_SECTION_LABELS[b.tanakhSection] ?? b.tanakhSection.toUpperCase()
+          : b.testament === 'OT'
+            ? 'OLD TESTAMENT'
+            : 'NEW TESTAMENT';
+      const last = groups[groups.length - 1];
+      if (last && last.label === label) last.items.push(b);
+      else groups.push({ label, items: [b] });
+    }
+    return groups;
+  }, [filteredBooks, canonOrder]);
+
+  const verseGridMaxVerse = useMemo(() => {
+    if (!verseGridChapter || !selectedBookContent || selectedBookContent.book.id !== activeBook?.id) return 0;
+    return selectedBookContent.maxVerseForChapter(verseGridChapter);
+  }, [verseGridChapter, selectedBookContent, activeBook?.id]);
+
   return (
-    <ModalDialog open={open} title="Books & Chapters" onClose={onClose} wide>
+    <ModalDialog open={open} title="Books & Passages" onClose={onClose} wide>
       <div className="picker-bar">
         <form
           className="quick-jump-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (jumpQuery.trim()) {
+            if (parsedJump) {
+              onSelectPassage(parsedJump.book.id, parsedJump.chapter, parsedJump.verse);
+              setJumpQuery('');
+              onClose();
+            } else if (jumpQuery.trim()) {
               onQuickJump(jumpQuery.trim());
               setJumpQuery('');
             }
@@ -164,7 +263,7 @@ export function BooksDialog({
             type="search"
             className="editorial-input"
             autoFocus
-            placeholder="Jump to reference (e.g. John 3:16, Ps 23)…"
+            placeholder="Quick jump (e.g. 1co 13 4, ps 23, jn 3:16)…"
             value={jumpQuery}
             onChange={(e) => setJumpQuery(e.target.value)}
           />
@@ -174,18 +273,50 @@ export function BooksDialog({
         </form>
 
         <div className="picker-bar__filters">
-          <div className="segmented-group" role="group" aria-label="Testament filter">
-            {(['ALL', 'OT', 'NT'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                className={`editorial-btn editorial-btn--compact ${filterTestament === t ? 'is-active' : ''}`}
-                onClick={() => onChangeFilterTestament(t)}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
+          {canonOrder === 'TANAKH' ? (
+            <div className="segmented-group" role="group" aria-label="Tanakh section filter">
+              {(
+                [
+                  ['ALL', 'All'],
+                  ['Torah', 'Torah'],
+                  ['Prophets', 'Prophets'],
+                  ['Writings', 'Writings'],
+                  ['NT', 'NT'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`editorial-btn editorial-btn--compact ${tanakhFilter === key ? 'is-active' : ''}`}
+                  onClick={() => setTanakhFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="segmented-group" role="group" aria-label="Testament filter">
+              {(['ALL', 'OT', 'NT'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className={`editorial-btn editorial-btn--compact ${filterTestament === t ? 'is-active' : ''}`}
+                  onClick={() => onChangeFilterTestament(t)}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className={`editorial-btn editorial-btn--compact ${twoColBooks ? 'is-active' : ''}`}
+            onClick={() => setTwoColBooks((v) => !v)}
+            title="Toggle List or 2-Column Book Grid"
+          >
+            {twoColBooks ? '2-Col' : 'List'}
+          </button>
 
           <button
             type="button"
@@ -204,54 +335,173 @@ export function BooksDialog({
         </div>
       </div>
 
+      {parsedJump && (
+        <button
+          type="button"
+          className="picker-quick-preview"
+          onClick={() => {
+            onSelectPassage(parsedJump.book.id, parsedJump.chapter, parsedJump.verse);
+            setJumpQuery('');
+            onClose();
+          }}
+        >
+          <span>
+            Jump to {parsedJump.book.name} {parsedJump.chapter}
+            {parsedJump.verse > 1 ? `:${parsedJump.verse}` : ''}
+          </span>
+          <span>Go →</span>
+        </button>
+      )}
+
       <div className="picker-split">
-        <div className="picker-books-list">
-          {filteredBooks.map((book) => {
-            const isSelected = activeBook?.id === book.id;
-            const visited = visitedChaptersByBook[book.id]?.length ?? 0;
-            return (
-              <button
-                key={book.id}
-                type="button"
-                className={`picker-book-row ${isSelected ? 'is-selected' : ''}`}
-                onClick={() => setSelectedBookId(book.id)}
-              >
-                <span className="picker-book-row__name">{book.name}</span>
-                <span className="picker-book-row__meta">
-                  {visited > 0 ? `${visited}/${book.chapterCount}` : `${book.chapterCount} ch`}
-                </span>
-              </button>
-            );
-          })}
+        <div className={`picker-books-list ${twoColBooks ? 'is-two-col' : ''}`}>
+          {groupedBooks.map((group) => (
+            <div key={group.label} className="picker-book-group">
+              <div className="picker-group-label">{group.label}</div>
+              <div className={twoColBooks ? 'picker-book-grid' : undefined}>
+                {group.items.map((book) => {
+                  const isSelected = activeBook?.id === book.id;
+                  const visited = visitedChaptersByBook[book.id]?.length ?? 0;
+                  return (
+                    <button
+                      key={book.id}
+                      type="button"
+                      className={`picker-book-row ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => {
+                        setSelectedBookId(book.id);
+                        setVerseGridChapter(null);
+                      }}
+                    >
+                      <span className="picker-book-row__name">{book.name}</span>
+                      <span className="picker-book-row__meta">
+                        {visited > 0
+                          ? `${visited}/${book.chapterCount}`
+                          : twoColBooks
+                            ? `${book.chapterCount}`
+                            : `${book.chapterCount} ch`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
 
         {activeBook && (
           <div className="picker-chapters-pane">
             <div className="picker-chapters-pane__head">
-              <h2>{activeBook.name}</h2>
-              <span>
-                {activeBook.testament} · {activeBook.genre}
-              </span>
+              <div>
+                <h2>
+                  {activeBook.name}
+                  {verseGridChapter != null ? ` ${verseGridChapter}` : ''}
+                </h2>
+                <span>
+                  {activeBook.genre} · {activeBook.chapterCount} chapters · {activeBook.verseCount} verses
+                </span>
+              </div>
+              {verseGridChapter != null ? (
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact"
+                  onClick={() => setVerseGridChapter(null)}
+                >
+                  ← Chapters
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`editorial-btn editorial-btn--compact ${pickVerseMode ? 'is-active' : ''}`}
+                  onClick={() => setPickVerseMode((v) => !v)}
+                >
+                  Pick Verse
+                </button>
+              )}
             </div>
-            <div className="chapter-grid">
-              {Array.from({ length: activeBook.chapterCount }, (_, i) => i + 1).map((ch) => {
-                const isCurrent = activeBook.id === currentBookId && ch === currentChapter;
-                const isVisited = visitedChaptersByBook[activeBook.id]?.includes(ch) ?? false;
-                return (
+
+            {verseGridChapter == null && (
+              <div className="picker-pane-tabs">
+                <button
+                  type="button"
+                  className={`picker-pane-tab ${paneTab === 'CHAPTERS' ? 'is-active' : ''}`}
+                  onClick={() => setPaneTab('CHAPTERS')}
+                >
+                  Chapters
+                </button>
+                <button
+                  type="button"
+                  className={`picker-pane-tab ${paneTab === 'SECTIONS' ? 'is-active' : ''}`}
+                  onClick={() => setPaneTab('SECTIONS')}
+                >
+                  Sections ({bookSections.length})
+                </button>
+              </div>
+            )}
+
+            {verseGridChapter != null ? (
+              <div className="chapter-grid">
+                {Array.from({ length: Math.max(1, verseGridMaxVerse) }, (_, i) => i + 1).map((v) => (
                   <button
-                    key={ch}
+                    key={v}
                     type="button"
-                    className={`chapter-cell ${isCurrent ? 'is-current' : ''} ${isVisited ? 'is-visited' : ''}`}
+                    className="chapter-cell"
                     onClick={() => {
-                      onSelectPassage(activeBook.id, ch, 1);
+                      onSelectPassage(activeBook.id, verseGridChapter, v);
                       onClose();
                     }}
                   >
-                    {ch}
+                    {v}
                   </button>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+            ) : paneTab === 'SECTIONS' ? (
+              <div className="picker-sections-list">
+                {bookSections.length === 0 ? (
+                  <p className="empty-state">No editorial section headings in {activeBook.name}.</p>
+                ) : (
+                  bookSections.map((sec) => (
+                    <button
+                      key={sec.blockId}
+                      type="button"
+                      className="picker-section-row"
+                      onClick={() => {
+                        onSelectPassage(activeBook.id, sec.chapterNumber, sec.verseNumber);
+                        onClose();
+                      }}
+                    >
+                      <span className="picker-section-row__ref">
+                        {sec.chapterNumber}:{sec.verseNumber}
+                      </span>
+                      <span className="picker-section-row__title">{sec.title}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            ) : (
+              <div className="chapter-grid">
+                {Array.from({ length: activeBook.chapterCount }, (_, i) => i + 1).map((ch) => {
+                  const isCurrent = activeBook.id === currentBookId && ch === currentChapter;
+                  const isVisited = visitedChaptersByBook[activeBook.id]?.includes(ch) ?? false;
+                  return (
+                    <button
+                      key={ch}
+                      type="button"
+                      className={`chapter-cell ${isCurrent ? 'is-current' : ''} ${isVisited ? 'is-visited' : ''}`}
+                      onClick={() => {
+                        if (pickVerseMode) {
+                          setVerseGridChapter(ch);
+                        } else {
+                          onSelectPassage(activeBook.id, ch, 1);
+                          onClose();
+                        }
+                      }}
+                    >
+                      {ch}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -271,6 +521,25 @@ interface SearchDialogProps {
   onClose: () => void;
 }
 
+const SEARCH_GENRES = ['Law', 'History', 'Wisdom', 'Prophets', 'Gospels', 'Epistles'] as const;
+
+function highlightMatchedText(text: string, terms: string[]): React.ReactNode {
+  const cleanTerms = terms.map((t) => t.trim()).filter((t) => t.length >= 2);
+  if (cleanTerms.length === 0) return text;
+  const escaped = cleanTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(re);
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="search-hit-mark">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 export function SearchDialog({
   open,
   currentBookId,
@@ -282,6 +551,11 @@ export function SearchDialog({
 }: SearchDialogProps) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResultItem[]>([]);
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+  const [matchedTerms, setMatchedTerms] = useState<string[]>([]);
+  const [caseSensitiveLord, setCaseSensitiveLord] = useState(false);
+  const [genreFilter, setGenreFilter] = useState<string | null>(null);
+  const [genresOpen, setGenresOpen] = useState(false);
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
@@ -289,23 +563,35 @@ export function SearchDialog({
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       setResults([]);
+      setElapsedMs(null);
+      setMatchedTerms([]);
       return;
     }
     let cancelled = false;
     setSearching(true);
     const timer = window.setTimeout(async () => {
       try {
-        const hits = await bibleRepo.search(trimmed, scope, currentBookId, 120);
-        if (!cancelled) setResults(hits);
+        const res = await bibleRepo.searchDetailed(
+          trimmed,
+          scope,
+          currentBookId,
+          { caseSensitiveLord, genre: genreFilter },
+          150,
+        );
+        if (!cancelled) {
+          setResults(res.items);
+          setElapsedMs(res.elapsedMs);
+          setMatchedTerms(res.terms);
+        }
       } finally {
         if (!cancelled) setSearching(false);
       }
-    }, 140);
+    }, 120);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, scope, currentBookId]);
+  }, [open, query, scope, currentBookId, caseSensitiveLord, genreFilter]);
 
   return (
     <ModalDialog open={open} title="Search Scripture" onClose={onClose} wide>
@@ -315,50 +601,88 @@ export function SearchDialog({
           className="editorial-input"
           autoFocus
           placeholder={
-          scope === 'CURRENT_BOOK'
-            ? `Search words or "exact phrases" in ${currentBookShortName}…`
-            : scope === 'OT'
-              ? 'Search words or "exact phrases" in the Old Testament…'
-              : scope === 'NT'
-                ? 'Search words or "exact phrases" in the New Testament…'
-                : 'Search words or "exact phrases" across all 66 books…'
-        }
+            scope === 'CURRENT_BOOK'
+              ? `Search words or "exact phrases" in ${currentBookShortName}…`
+              : scope === 'OT'
+                ? 'Search words or "exact phrases" in the Old Testament…'
+                : scope === 'NT'
+                  ? 'Search words or "exact phrases" in the New Testament…'
+                  : 'Search words or "exact phrases" across all 66 books…'
+          }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <div className="segmented-group" role="group" aria-label="Search scope">
-          {(
-            [
-              ['ALL', 'All'],
-              ['OT', 'OT'],
-              ['NT', 'NT'],
-              ['CURRENT_BOOK', currentBookShortName],
-            ] as Array<[SearchScopeFilter, string]>
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={`editorial-btn editorial-btn--compact ${scope === key ? 'is-active' : ''}`}
-              onClick={() => onChangeScope(key)}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="search-scope-row">
+          <div className="segmented-group" role="group" aria-label="Search scope">
+            {(
+              [
+                ['ALL', 'All'],
+                ['OT', 'OT'],
+                ['NT', 'NT'],
+                ['CURRENT_BOOK', currentBookShortName],
+              ] as Array<[SearchScopeFilter, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`editorial-btn editorial-btn--compact ${scope === key ? 'is-active' : ''}`}
+                onClick={() => onChangeScope(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`editorial-btn editorial-btn--compact ${caseSensitiveLord ? 'is-active' : ''}`}
+            onClick={() => setCaseSensitiveLord((v) => !v)}
+            title="Match uppercase LORD (YHWH) vs Lord"
+          >
+            LORD Case
+          </button>
+
+          <button
+            type="button"
+            className={`editorial-btn editorial-btn--compact ${genresOpen || genreFilter ? 'is-active' : ''}`}
+            onClick={() => setGenresOpen((v) => !v)}
+          >
+            {genreFilter ? `Genre: ${genreFilter}` : 'Genre'}
+          </button>
         </div>
+        {genresOpen && (
+          <div className="search-genre-row">
+            {SEARCH_GENRES.map((g) => (
+              <button
+                key={g}
+                type="button"
+                className={`editorial-btn editorial-btn--compact ${genreFilter === g ? 'is-active' : ''}`}
+                onClick={() => setGenreFilter((cur) => (cur === g ? null : g))}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className="search-meta">
-        {searching
-          ? 'Searching…'
-          : query.trim().length >= 2
-            ? `${results.length}${results.length === 120 ? '+' : ''} matching verses`
-            : scope === 'CURRENT_BOOK'
-              ? `Type at least 2 characters to search ${currentBookShortName} offline.`
-              : scope === 'OT'
-                ? 'Type at least 2 characters to search the Old Testament offline.'
-                : scope === 'NT'
-                  ? 'Type at least 2 characters to search the New Testament offline.'
-                  : 'Type at least 2 characters to search the offline BSB corpus.'}
+      <div className="search-meta search-meta--split">
+        <span>
+          {searching
+            ? 'Searching…'
+            : query.trim().length >= 2
+              ? `${results.length}${results.length === 150 ? '+' : ''} matches`
+              : scope === 'CURRENT_BOOK'
+                ? `Type at least 2 characters to search ${currentBookShortName} offline.`
+                : scope === 'OT'
+                  ? 'Type at least 2 characters to search the Old Testament offline.'
+                  : scope === 'NT'
+                    ? 'Type at least 2 characters to search the New Testament offline.'
+                    : 'Type at least 2 characters to search the offline BSB corpus.'}
+        </span>
+        {!searching && elapsedMs != null && query.trim().length >= 2 && (
+          <span className="search-meta__timing">{elapsedMs} ms offline</span>
+        )}
       </div>
 
       <div className="search-results">
@@ -373,7 +697,9 @@ export function SearchDialog({
             }}
           >
             <span className="search-result-row__ref">{item.referenceLabel}</span>
-            <span className="search-result-row__text">{item.text}</span>
+            <span className="search-result-row__text">
+              {highlightMatchedText(item.text, matchedTerms)}
+            </span>
           </button>
         ))}
       </div>
@@ -391,6 +717,7 @@ interface ArchiveDialogProps {
   onJumpTo: (bookId: number, chapter: number, verse?: number) => void;
   onRemoveHighlight: (id: number) => void;
   onRemoveNote: (verseId: number) => void;
+  onRemoveBookmark: (verseId: number) => void;
   onClose: () => void;
 }
 
@@ -402,6 +729,7 @@ export function ArchiveDialog({
   onJumpTo,
   onRemoveHighlight,
   onRemoveNote,
+  onRemoveBookmark,
   onClose,
 }: ArchiveDialogProps) {
   const isTouch = useMediaMatches('(pointer: coarse)');
@@ -515,6 +843,13 @@ export function ArchiveDialog({
                 >
                   <span className="archive-row__ref">{b.label}</span>
                 </button>
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact"
+                  onClick={() => onRemoveBookmark(b.verseId)}
+                >
+                  Remove
+                </button>
               </div>
             ))
           ))}
@@ -566,274 +901,483 @@ export function DisplaySettingsDialog({
   onImportJson,
   onClose,
 }: DisplaySettingsDialogProps) {
+  const [activeTab, setActiveTab] = useState<'TYPE' | 'PAPER' | 'READING'>('TYPE');
   const isPaginated = settings.readingMode === 'PAGINATED';
   const isTouch = useMediaMatches('(pointer: coarse)');
   const reducedMotion = useMediaMatches('(prefers-reduced-motion: reduce)');
+  const isLargePrint = settings.fontSizeSp >= 24;
 
   return (
-    <ModalDialog open={open} title="Typography & Settings" onClose={onClose} wide>
-      <div className="settings-section">
-        <h2 className="settings-label">Reading Palette</h2>
-        <div className="theme-grid">
-          {THEME_LIST.map((t) => (
-            <button
-              key={t.theme}
-              type="button"
-              className={`theme-tile ${settings.theme === t.theme ? 'is-active' : ''}`}
-              style={{
-                backgroundColor: t.paper,
-                color: t.ink,
-                borderColor: settings.theme === t.theme ? t.accent : t.hairline,
-              }}
-              onClick={() =>
-                onUpdate((s) => ({
-                  ...s,
-                  theme: t.theme,
-                  followSystemTheme: false,
-                  preferredLightTheme: t.isDark ? s.preferredLightTheme : t.theme,
-                  preferredDarkTheme: t.isDark ? t.theme : s.preferredDarkTheme,
-                }))
-              }
-            >
-              <span className="theme-tile__dot" style={{ borderColor: t.hairline }}>
-                <span style={{ backgroundColor: t.desk }} />
-                <span style={{ backgroundColor: t.accent }} />
+    <ModalDialog open={open} title="Display & Typography" onClose={onClose} wide>
+      <div className="display-sheet-tabs" role="tablist" aria-label="Display settings sections">
+        {(
+          [
+            ['TYPE', 'Type'],
+            ['PAPER', 'Paper'],
+            ['READING', 'Reading'],
+          ] as const
+        ).map(([tabKey, label]) => (
+          <button
+            key={tabKey}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tabKey}
+            className={`display-sheet-tab ${activeTab === tabKey ? 'is-active' : ''}`}
+            onClick={() => setActiveTab(tabKey)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'TYPE' && (
+        <>
+          <div className="settings-section">
+            <h2 className="settings-label">Typeface</h2>
+            <div className="font-grid">
+              {FONT_LIST.map((f) => (
+                <button
+                  key={f.choice}
+                  type="button"
+                  className={`font-tile ${settings.fontChoice === f.choice ? 'is-active' : ''}`}
+                  style={{ fontFamily: f.cssFamily }}
+                  onClick={() => onUpdate((s) => ({ ...s, fontChoice: f.choice }))}
+                >
+                  <strong>{f.label}</strong>
+                  <small>{f.subtitle}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="settings-section settings-sliders">
+            <div className="slider-control">
+              <div className="slider-control__head">
+                <span>
+                  Type Size
+                  {isLargePrint && <em className="large-print-tag">Large-Print</em>}
+                </span>
+                <span className="slider-control__val">{settings.fontSizeSp} sp</span>
+              </div>
+              <div className="slider-control__track">
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Decrease type size"
+                  onClick={() =>
+                    onUpdate((s) => ({ ...s, fontSizeSp: Math.max(11, s.fontSizeSp - 1) }))
+                  }
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={11}
+                  max={38}
+                  step={1}
+                  value={settings.fontSizeSp}
+                  onChange={(e) => onUpdate((s) => ({ ...s, fontSizeSp: Number(e.target.value) }))}
+                />
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Increase type size"
+                  onClick={() =>
+                    onUpdate((s) => ({ ...s, fontSizeSp: Math.min(38, s.fontSizeSp + 1) }))
+                  }
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div className="slider-control">
+              <div className="slider-control__head">
+                <span>Line Spacing</span>
+                <span className="slider-control__val">{settings.lineHeightMultiplier.toFixed(2)}×</span>
+              </div>
+              <div className="slider-control__track">
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Decrease line spacing"
+                  onClick={() =>
+                    onUpdate((s) => ({
+                      ...s,
+                      lineHeightMultiplier: Math.max(1.15, Number((s.lineHeightMultiplier - 0.05).toFixed(2))),
+                    }))
+                  }
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={1.15}
+                  max={2.25}
+                  step={0.05}
+                  value={settings.lineHeightMultiplier}
+                  onChange={(e) =>
+                    onUpdate((s) => ({ ...s, lineHeightMultiplier: Number(e.target.value) }))
+                  }
+                />
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Increase line spacing"
+                  onClick={() =>
+                    onUpdate((s) => ({
+                      ...s,
+                      lineHeightMultiplier: Math.min(2.25, Number((s.lineHeightMultiplier + 0.05).toFixed(2))),
+                    }))
+                  }
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div className="slider-control">
+              <div className="slider-control__head">
+                <span>{isPaginated ? 'Page Margins' : 'Column Margins'}</span>
+                <span className="slider-control__val">{Math.round(settings.marginScale * 100)}%</span>
+              </div>
+              <div className="slider-control__track">
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Decrease margins"
+                  onClick={() =>
+                    onUpdate((s) => ({
+                      ...s,
+                      marginScale: Math.max(0.25, Number((s.marginScale - 0.1).toFixed(2))),
+                    }))
+                  }
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={2.25}
+                  step={0.05}
+                  value={settings.marginScale}
+                  onChange={(e) => onUpdate((s) => ({ ...s, marginScale: Number(e.target.value) }))}
+                />
+                <button
+                  type="button"
+                  className="editorial-btn editorial-btn--compact stepper-btn"
+                  aria-label="Increase margins"
+                  onClick={() =>
+                    onUpdate((s) => ({
+                      ...s,
+                      marginScale: Math.min(2.25, Number((s.marginScale + 0.1).toFixed(2))),
+                    }))
+                  }
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="settings-section settings-toggles">
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.justifyText}
+                onChange={(e) => onUpdate((s) => ({ ...s, justifyText: e.target.checked }))}
+              />
+              <span>{isPaginated ? 'Justify prose columns' : 'Justify prose paragraphs'}</span>
+            </label>
+          </div>
+        </>
+      )}
+
+      {activeTab === 'PAPER' && (
+        <>
+          <div className="settings-section">
+            <h2 className="settings-label">Paper Palette</h2>
+            <div className="theme-grid">
+              {THEME_LIST.map((t) => (
+                <button
+                  key={t.theme}
+                  type="button"
+                  className={`theme-tile ${!settings.followSystemTheme && settings.theme === t.theme ? 'is-active' : ''}`}
+                  style={{
+                    backgroundColor: t.paper,
+                    color: t.ink,
+                    borderColor: !settings.followSystemTheme && settings.theme === t.theme ? t.accent : t.hairline,
+                  }}
+                  onClick={() =>
+                    onUpdate((s) => ({
+                      ...s,
+                      theme: t.theme,
+                      followSystemTheme: false,
+                      preferredLightTheme: t.isDark ? s.preferredLightTheme : t.theme,
+                      preferredDarkTheme: t.isDark ? t.theme : s.preferredDarkTheme,
+                    }))
+                  }
+                >
+                  <span className="theme-tile__dot" style={{ borderColor: t.hairline }}>
+                    <span style={{ backgroundColor: t.desk }} />
+                    <span style={{ backgroundColor: t.accent }} />
+                  </span>
+                  <span>{t.shortLabel}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="settings-section settings-toggles">
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.followSystemTheme}
+                onChange={(e) => onUpdate((s) => ({ ...s, followSystemTheme: e.target.checked }))}
+              />
+              <span>Follow system light / dark</span>
+            </label>
+
+            {settings.followSystemTheme && (
+              <div className="preferred-theme-pair">
+                <div>
+                  <h3 className="settings-label">Preferred Light Paper</h3>
+                  <div className="segmented-group">
+                    {THEME_LIST.filter((t) => !t.isDark).map((opt) => (
+                      <button
+                        key={opt.theme}
+                        type="button"
+                        className={`editorial-btn editorial-btn--compact ${settings.preferredLightTheme === opt.theme ? 'is-active' : ''}`}
+                        onClick={() =>
+                          onUpdate((s) => ({ ...s, preferredLightTheme: opt.theme }))
+                        }
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <h3 className="settings-label">Preferred Dark Paper</h3>
+                  <div className="segmented-group">
+                    {THEME_LIST.filter((t) => t.isDark).map((opt) => (
+                      <button
+                        key={opt.theme}
+                        type="button"
+                        className={`editorial-btn editorial-btn--compact ${settings.preferredDarkTheme === opt.theme ? 'is-active' : ''}`}
+                        onClick={() =>
+                          onUpdate((s) => ({ ...s, preferredDarkTheme: opt.theme }))
+                        }
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.pageTurnAnimations}
+                onChange={(e) => onUpdate((s) => ({ ...s, pageTurnAnimations: e.target.checked }))}
+              />
+              <span>
+                {isPaginated
+                  ? '3D transition animations (page turn, sweep & chapter ripple)'
+                  : '3D transition animations (chapter turn, sweep & ripple)'}
               </span>
-              <span>{t.shortLabel}</span>
-            </button>
-          ))}
-        </div>
-      </div>
+            </label>
 
-      <div className="settings-section">
-        <h2 className="settings-label">Typeface</h2>
-        <div className="font-grid">
-          {FONT_LIST.map((f) => (
-            <button
-              key={f.choice}
-              type="button"
-              className={`font-tile ${settings.fontChoice === f.choice ? 'is-active' : ''}`}
-              style={{ fontFamily: f.cssFamily }}
-              onClick={() => onUpdate((s) => ({ ...s, fontChoice: f.choice }))}
-            >
-              <strong>{f.label}</strong>
-              <small>{f.subtitle}</small>
-            </button>
-          ))}
-        </div>
-      </div>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.ambientAtmosphere}
+                onChange={(e) => onUpdate((s) => ({ ...s, ambientAtmosphere: e.target.checked }))}
+              />
+              <span>Ambient rag-paper light &amp; subtle atmosphere</span>
+            </label>
 
-      <div className="settings-section settings-sliders">
-        <label className="slider-row">
-          <span>Type Size ({settings.fontSizeSp}px)</span>
-          <input
-            type="range"
-            min={14}
-            max={30}
-            step={1}
-            value={settings.fontSizeSp}
-            onChange={(e) => onUpdate((s) => ({ ...s, fontSizeSp: Number(e.target.value) }))}
-          />
-        </label>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.parallaxEnabled}
+                onChange={(e) => onUpdate((s) => ({ ...s, parallaxEnabled: e.target.checked }))}
+              />
+              <span>
+                {isTouch
+                  ? '3D depth parallax on scroll & motion'
+                  : '3D depth parallax with pointer & scroll'}
+              </span>
+            </label>
 
-        <label className="slider-row">
-          <span>Line Height ({settings.lineHeightMultiplier.toFixed(2)})</span>
-          <input
-            type="range"
-            min={1.25}
-            max={2.1}
-            step={0.05}
-            value={settings.lineHeightMultiplier}
-            onChange={(e) =>
-              onUpdate((s) => ({ ...s, lineHeightMultiplier: Number(e.target.value) }))
-            }
-          />
-        </label>
+            {reducedMotion && (
+              <p className="settings-note">
+                Your system’s Reduced Motion preference is active, so 3D motion and parallax are paused.
+              </p>
+            )}
+          </div>
+        </>
+      )}
 
-        <label className="slider-row">
-          <span>
-            {isPaginated ? 'Page Margins' : 'Column Margins'} ({Math.round(settings.marginScale * 100)}%)
-          </span>
-          <input
-            type="range"
-            min={0.2}
-            max={1.8}
-            step={0.1}
-            value={settings.marginScale}
-            onChange={(e) => onUpdate((s) => ({ ...s, marginScale: Number(e.target.value) }))}
-          />
-        </label>
-      </div>
+      {activeTab === 'READING' && (
+        <>
+          <div className="settings-section">
+            <h2 className="settings-label">Reading Mode</h2>
+            <div className="segmented-group">
+              {(
+                [
+                  ['SCROLL', 'Continuous Scroll'],
+                  ['PAGINATED', 'Paginated Pages'],
+                ] as Array<[ReadingMode, string]>
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`editorial-btn editorial-btn--compact ${settings.readingMode === mode ? 'is-active' : ''}`}
+                  onClick={() => onUpdate((s) => ({ ...s, readingMode: mode }))}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-      <div className="settings-section settings-toggles">
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.redLetterEnabled}
-            onChange={(e) => onUpdate((s) => ({ ...s, redLetterEnabled: e.target.checked }))}
-          />
-          <span>Words of Christ in red-letter rubric</span>
-        </label>
+          <div className="settings-section">
+            <h2 className="settings-label">Chapter Numerals</h2>
+            <div className="segmented-group">
+              {(
+                [
+                  ['MARGIN', 'Margin'],
+                  ['DROP', 'Drop Cap'],
+                ] as Array<[ChapterNumeralStyle, string]>
+              ).map(([st, label]) => (
+                <button
+                  key={st}
+                  type="button"
+                  className={`editorial-btn editorial-btn--compact ${settings.chapterNumeralStyle === st ? 'is-active' : ''}`}
+                  onClick={() => onUpdate((s) => ({ ...s, chapterNumeralStyle: st }))}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.showVerseNumbers}
-            onChange={(e) => onUpdate((s) => ({ ...s, showVerseNumbers: e.target.checked }))}
-          />
-          <span>Show inline verse numerals</span>
-        </label>
+          <div className="settings-section settings-toggles">
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.showVerseNumbers}
+                onChange={(e) => onUpdate((s) => ({ ...s, showVerseNumbers: e.target.checked }))}
+              />
+              <span>Inline Verse Numbers</span>
+            </label>
 
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.showSectionHeadings}
-            onChange={(e) => onUpdate((s) => ({ ...s, showSectionHeadings: e.target.checked }))}
-          />
-          <span>Show editorial section headings</span>
-        </label>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.showSectionHeadings}
+                onChange={(e) => onUpdate((s) => ({ ...s, showSectionHeadings: e.target.checked }))}
+              />
+              <span>Editorial Section Headings</span>
+            </label>
 
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.justifyText}
-            onChange={(e) => onUpdate((s) => ({ ...s, justifyText: e.target.checked }))}
-          />
-          <span>{isPaginated ? 'Justify prose columns' : 'Justify prose paragraphs'}</span>
-        </label>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={settings.redLetterEnabled}
+                onChange={(e) => onUpdate((s) => ({ ...s, redLetterEnabled: e.target.checked }))}
+              />
+              <span>Words of Jesus (Red-Letter)</span>
+            </label>
+          </div>
 
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.followSystemTheme}
-            onChange={(e) => onUpdate((s) => ({ ...s, followSystemTheme: e.target.checked }))}
-          />
-          <span>Follow system light/dark appearance</span>
-        </label>
+          <div className="settings-section">
+            <h2 className="settings-label">Copy Format</h2>
+            <div className="segmented-group">
+              {(
+                [
+                  ['WITH_CITATION', 'With Citation'],
+                  ['PLAIN_PROSE', 'Plain Prose'],
+                  ['WITH_VERSE_NUMBERS', 'Numbered'],
+                ] as Array<[CopyFormat, string]>
+              ).map(([fmt, label]) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  className={`editorial-btn editorial-btn--compact ${settings.copyFormat === fmt ? 'is-active' : ''}`}
+                  onClick={() => onUpdate((s) => ({ ...s, copyFormat: fmt }))}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.pageTurnAnimations}
-            onChange={(e) => onUpdate((s) => ({ ...s, pageTurnAnimations: e.target.checked }))}
-          />
-          <span>
-            {isPaginated
-              ? '3D transition animations (page turn, sweep & chapter ripple)'
-              : '3D transition animations (chapter turn, sweep & ripple)'}
-          </span>
-        </label>
+          <div className="settings-section">
+            <h2 className="settings-label">Offline Study Backup</h2>
+            <div className="backup-actions">
+              <button type="button" className="editorial-btn" onClick={onExportJson}>
+                Export JSON
+              </button>
+              <button type="button" className="editorial-btn" onClick={onExportMarkdown}>
+                Export Markdown
+              </button>
+              <label className="editorial-btn file-import-label">
+                <span>Restore JSON</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    file.text().then((txt) => onImportJson(txt));
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+          </div>
 
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.ambientAtmosphere}
-            onChange={(e) => onUpdate((s) => ({ ...s, ambientAtmosphere: e.target.checked }))}
-          />
-          <span>Ambient rag-paper light &amp; subtle atmosphere</span>
-        </label>
-
-        <label className="toggle-row">
-          <input
-            type="checkbox"
-            checked={settings.parallaxEnabled}
-            onChange={(e) => onUpdate((s) => ({ ...s, parallaxEnabled: e.target.checked }))}
-          />
-          <span>
-            {isTouch
-              ? '3D depth parallax on scroll & motion'
-              : '3D depth parallax with pointer & scroll'}
-          </span>
-        </label>
-
-        {reducedMotion && (
-          <p className="settings-note">
-            Your system’s Reduced Motion preference is active, so 3D motion and parallax are paused.
-          </p>
-        )}
-      </div>
-
-      <div className="settings-section">
-        <h2 className="settings-label">Copy Format</h2>
-        <div className="segmented-group">
-          {(
-            [
-              ['WITH_CITATION', 'With Citation'],
-              ['PLAIN_PROSE', 'Plain Prose'],
-              ['WITH_VERSE_NUMBERS', 'Numbered'],
-            ] as Array<[CopyFormat, string]>
-          ).map(([fmt, label]) => (
-            <button
-              key={fmt}
-              type="button"
-              className={`editorial-btn editorial-btn--compact ${settings.copyFormat === fmt ? 'is-active' : ''}`}
-              onClick={() => onUpdate((s) => ({ ...s, copyFormat: fmt }))}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="settings-section">
-        <h2 className="settings-label">Offline Study Backup</h2>
-        <div className="backup-actions">
-          <button type="button" className="editorial-btn" onClick={onExportJson}>
-            Export JSON
-          </button>
-          <button type="button" className="editorial-btn" onClick={onExportMarkdown}>
-            Export Markdown
-          </button>
-          <label className="editorial-btn file-import-label">
-            <span>Restore JSON</span>
-            <input
-              type="file"
-              accept="application/json,.json"
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                file.text().then((txt) => onImportJson(txt));
-                e.target.value = '';
-              }}
-            />
-          </label>
-        </div>
-      </div>
-
-      <div className="settings-section">
-        <h2 className="settings-label">
-          {isTouch
-            ? isPaginated
-              ? 'Touch Controls (Pages)'
-              : 'Touch Controls (Scroll)'
-            : isPaginated
-              ? 'Controls & Shortcuts (Pages)'
-              : 'Controls & Shortcuts (Scroll)'}
-        </h2>
-        {isTouch ? (
-          <p className="shortcuts-hint">
-            {isPaginated
-              ? 'Swipe left or right (or tap page edges) to turn pages · Pinch to resize text · Tap any word to highlight, note, bookmark, or copy.'
-              : 'Scroll vertically to read · Use Previous / Next at the end of a chapter · Pinch to resize text · Tap any word to highlight, note, bookmark, or copy.'}
-          </p>
-        ) : isPaginated ? (
-          <p className="shortcuts-hint">
-            <code>←</code> / <code>→</code>, <code>Space</code>, or wheel turns pages ·{' '}
-            <code>[</code> / <code>]</code> chapters · <code>+</code> / <code>-</code> /{' '}
-            <code>0</code> text size · <code>/</code> or <code>Ctrl+K</code> search ·{' '}
-            <code>B</code> books · <code>A</code> archive · <code>M</code> switch to Scroll ·{' '}
-            <code>T</code> settings.
-          </p>
-        ) : (
-          <p className="shortcuts-hint">
-            Scroll vertically to read · <code>←</code> / <code>→</code> or <code>[</code> /{' '}
-            <code>]</code> steps chapters · <code>+</code> / <code>-</code> / <code>0</code> text
-            size · <code>/</code> or <code>Ctrl+K</code> search · <code>B</code> books ·{' '}
-            <code>A</code> archive · <code>M</code> switch to Pages · <code>T</code> settings.
-          </p>
-        )}
-      </div>
+          <div className="settings-section">
+            <h2 className="settings-label">
+              {isTouch
+                ? isPaginated
+                  ? 'Touch Controls (Pages)'
+                  : 'Touch Controls (Scroll)'
+                : isPaginated
+                  ? 'Controls & Shortcuts (Pages)'
+                  : 'Controls & Shortcuts (Scroll)'}
+            </h2>
+            {isTouch ? (
+              <p className="shortcuts-hint">
+                {isPaginated
+                  ? 'Swipe left or right (or tap page edges) to turn pages · Pinch to resize text · Tap any word to highlight, note, bookmark, or copy.'
+                  : 'Scroll continuously across chapters & books · Pinch to resize text · Tap any word to highlight, note, bookmark, or copy.'}
+              </p>
+            ) : isPaginated ? (
+              <p className="shortcuts-hint">
+                <code>←</code> / <code>→</code>, <code>Space</code>, or wheel turns pages ·{' '}
+                <code>[</code> / <code>]</code> chapters · <code>+</code> / <code>-</code> /{' '}
+                <code>0</code> text size · <code>/</code> or <code>Ctrl+K</code> search ·{' '}
+                <code>B</code> books · <code>A</code> archive · <code>M</code> switch to Scroll ·{' '}
+                <code>T</code> settings.
+              </p>
+            ) : (
+              <p className="shortcuts-hint">
+                Scroll continuously across chapters &amp; books · <code>←</code> / <code>→</code> or{' '}
+                <code>[</code> / <code>]</code> steps chapters · <code>+</code> / <code>-</code> /{' '}
+                <code>0</code> text size · <code>/</code> or <code>Ctrl+K</code> search ·{' '}
+                <code>B</code> books · <code>A</code> archive · <code>M</code> switch to Pages ·{' '}
+                <code>T</code> settings.
+              </p>
+            )}
+          </div>
+        </>
+      )}
     </ModalDialog>
   );
 }

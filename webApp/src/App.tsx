@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   IconArchive,
   IconBooks,
+  IconChevronDown,
   IconCodex,
   IconReturn,
   IconScroll,
@@ -20,11 +21,13 @@ import {
   type ActiveTextSelection,
   type BookContent,
   type BookEntity,
+  type BookmarkItem,
   type HighlightColorKey,
   type HighlightItem,
   type HighlightStyleKey,
   type JumpReturnPoint,
   type MarginNoteItem,
+  type OmittedVerseEntity,
   verseKey,
 } from './data/models';
 import { useUserArchive } from './data/userStore';
@@ -33,7 +36,8 @@ import { ThreeStage, type ThreeStageHandle } from './three/ThreeStage';
 
 type UndoAction =
   | { kind: 'highlight'; label: string; item: HighlightItem }
-  | { kind: 'note'; label: string; item: MarginNoteItem };
+  | { kind: 'note'; label: string; item: MarginNoteItem }
+  | { kind: 'bookmark'; label: string; item: BookmarkItem };
 
 function downloadTextFile(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -57,6 +61,8 @@ export function App() {
     removeNote,
     restoreNote,
     toggleBookmark,
+    removeBookmark,
+    restoreBookmark,
     exportJson,
     importJson,
     exportMarkdown,
@@ -92,6 +98,7 @@ export function App() {
   // Core navigation state
   const [books, setBooks] = useState<BookEntity[]>([]);
   const [bookContent, setBookContent] = useState<BookContent | null>(null);
+  const [loadedBooks, setLoadedBooks] = useState<BookContent[]>([]);
   const [currentChapter, setCurrentChapter] = useState(settings.lastRead.chapterNumber);
   const [targetVerse, setTargetVerse] = useState<number | null>(settings.lastRead.verseNumber);
   const [scrollNonce, setScrollNonce] = useState(1);
@@ -100,7 +107,19 @@ export function App() {
   const [chapterAnimNonce, setChapterAnimNonce] = useState(0);
   const [loading, setLoading] = useState(true);
   const [backStack, setBackStack] = useState<JumpReturnPoint[]>([]);
+  const [backMenuOpen, setBackMenuOpen] = useState(false);
+  const [omittedNotice, setOmittedNotice] = useState<{
+    key: string;
+    bookId: number;
+    chapterNumber: number;
+    anchorVerse: number;
+    requestedVerse: number;
+    omitted: OmittedVerseEntity;
+  } | null>(null);
   const navReqIdRef = useRef(0);
+  const loadingBookIdsRef = useRef<Set<number>>(new Set());
+  const loadedBooksRef = useRef<BookContent[]>([]);
+  loadedBooksRef.current = loadedBooks;
 
   // Native dialogs
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -175,9 +194,26 @@ export function App() {
 
         const loaded = await bibleRepo.getBookContent(startBookId);
         if (cancelled) return;
+        const clampedCh = Math.max(1, Math.min(startChapter, loaded.book.chapterCount));
+        let resolvedVerse = startVerse;
+        if (resolvedVerse != null) {
+          const omitted = loaded.omittedByVerse.get(verseKey(clampedCh, resolvedVerse));
+          if (omitted) {
+            setOmittedNotice({
+              key: `${loaded.book.id}:${clampedCh}:${resolvedVerse}:${Date.now()}`,
+              bookId: loaded.book.id,
+              chapterNumber: clampedCh,
+              anchorVerse: omitted.anchorVerse,
+              requestedVerse: resolvedVerse,
+              omitted,
+            });
+            resolvedVerse = omitted.anchorVerse;
+          }
+        }
         setBookContent(loaded);
-        setCurrentChapter(Math.max(1, Math.min(startChapter, loaded.book.chapterCount)));
-        setTargetVerse(startVerse);
+        setLoadedBooks([loaded]);
+        setCurrentChapter(clampedCh);
+        setTargetVerse(resolvedVerse);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -223,9 +259,11 @@ export function App() {
 
       setActiveSelection(null);
       setPickerOpen(false);
+      setBackMenuOpen(false);
 
       const loaded =
-        bookContent?.book.id === bookId ? bookContent : await bibleRepo.getBookContent(bookId);
+        loadedBooksRef.current.find((b) => b.book.id === bookId) ??
+        (bookContent?.book.id === bookId ? bookContent : await bibleRepo.getBookContent(bookId));
       if (reqId !== navReqIdRef.current) return;
 
       const clampedCh = Math.max(1, Math.min(chapter, loaded.book.chapterCount));
@@ -234,11 +272,20 @@ export function App() {
       if (resolvedVerse != null) {
         const omitted = loaded.omittedByVerse.get(verseKey(clampedCh, resolvedVerse));
         if (omitted) {
+          setOmittedNotice({
+            key: `${loaded.book.id}:${clampedCh}:${verse}:${Date.now()}`,
+            bookId: loaded.book.id,
+            chapterNumber: clampedCh,
+            anchorVerse: omitted.anchorVerse,
+            requestedVerse: verse!,
+            omitted,
+          });
           resolvedVerse = omitted.anchorVerse;
-          setToast(
-            `${loaded.book.shortName} ${clampedCh}:${verse} is omitted in early manuscripts (see v.${omitted.anchorVerse})`,
-          );
+        } else {
+          setOmittedNotice(null);
         }
+      } else {
+        setOmittedNotice(null);
       }
 
       let dir: 1 | -1 | 0 = animDir;
@@ -269,6 +316,7 @@ export function App() {
         setChapterAnimNonce((n) => n + 1);
       }
       setBookContent(loaded);
+      setLoadedBooks((prev) => (prev.some((b) => b.book.id === loaded.book.id) ? prev : [loaded]));
       setCurrentChapter(clampedCh);
       setTargetVerse(resolvedVerse);
       setScrollNonce((n) => n + 1);
@@ -289,14 +337,133 @@ export function App() {
     [bookContent, books, currentChapter, activeSelection, recordVisit, updateSettings],
   );
 
+  // Respond to manual URL hash navigation (#PSA/23, #ACT/8/37, #2PE/1)
+  useEffect(() => {
+    const onHashChange = () => {
+      const hash = window.location.hash.replace(/^#/, '').trim();
+      if (!hash || books.length === 0) return;
+      const parts = hash.split('/').filter(Boolean);
+      const codeOrName = parts[0]?.toLowerCase();
+      const matched = books.find(
+        (b) =>
+          b.code.toLowerCase() === codeOrName ||
+          b.name.toLowerCase().replace(/\s+/g, '') === codeOrName?.replace(/\s+/g, '') ||
+          b.shortName.toLowerCase().replace(/\s+/g, '') === codeOrName?.replace(/\s+/g, ''),
+      );
+      if (!matched) return;
+      const ch = Math.max(1, Math.min(Number(parts[1]) || 1, matched.chapterCount));
+      const v = parts[2] ? Number(parts[2]) || undefined : undefined;
+      navigateTo(matched.id, ch, v, false, 'start');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [books, navigateTo]);
+
   const curBookIdx = bookContent ? books.findIndex((b) => b.id === bookContent.book.id) : -1;
+  const hasPrevBook = curBookIdx > 0;
+  const hasNextBook = curBookIdx >= 0 && curBookIdx + 1 < books.length;
   const hasPrevChapter = Boolean(
-    bookContent && (currentChapter > 1 || curBookIdx > 0),
+    bookContent && (currentChapter > 1 || hasPrevBook),
   );
   const hasNextChapter = Boolean(
-    bookContent &&
-      (currentChapter < bookContent.book.chapterCount ||
-        (curBookIdx >= 0 && curBookIdx + 1 < books.length)),
+    bookContent && (currentChapter < bookContent.book.chapterCount || hasNextBook),
+  );
+
+  const ensureNextBook = useCallback(() => {
+    if (books.length === 0) return;
+    const currentList = loadedBooksRef.current;
+    const tail = currentList[currentList.length - 1] ?? bookContent;
+    if (!tail) return;
+    const tailIdx = books.findIndex((b) => b.id === tail.book.id);
+    if (tailIdx < 0 || tailIdx + 1 >= books.length) return;
+    const nextMeta = books[tailIdx + 1];
+    if (
+      currentList.some((b) => b.book.id === nextMeta.id) ||
+      loadingBookIdsRef.current.has(nextMeta.id)
+    ) {
+      return;
+    }
+    loadingBookIdsRef.current.add(nextMeta.id);
+    bibleRepo
+      .getBookContent(nextMeta.id)
+      .then((nextContent) => {
+        setLoadedBooks((prev) => {
+          if (prev.some((b) => b.book.id === nextContent.book.id)) return prev;
+          const appended = [...prev, nextContent];
+          return appended.length > 5 ? appended.slice(appended.length - 5) : appended;
+        });
+      })
+      .finally(() => {
+        loadingBookIdsRef.current.delete(nextMeta.id);
+      });
+  }, [books, bookContent]);
+
+  const ensurePrevBook = useCallback(() => {
+    if (books.length === 0) return;
+    const currentList = loadedBooksRef.current;
+    const head = currentList[0] ?? bookContent;
+    if (!head) return;
+    const headIdx = books.findIndex((b) => b.id === head.book.id);
+    if (headIdx <= 0) return;
+    const prevMeta = books[headIdx - 1];
+    if (
+      currentList.some((b) => b.book.id === prevMeta.id) ||
+      loadingBookIdsRef.current.has(prevMeta.id)
+    ) {
+      return;
+    }
+    loadingBookIdsRef.current.add(prevMeta.id);
+    bibleRepo
+      .getBookContent(prevMeta.id)
+      .then((prevContent) => {
+        setLoadedBooks((prev) => {
+          if (prev.some((b) => b.book.id === prevContent.book.id)) return prev;
+          const prepended = [prevContent, ...prev];
+          return prepended.length > 5 ? prepended.slice(0, 5) : prepended;
+        });
+      })
+      .finally(() => {
+        loadingBookIdsRef.current.delete(prevMeta.id);
+      });
+  }, [books, bookContent]);
+
+  const handleActiveScrollChapter = useCallback(
+    (bId: number, ch: number, ratio: number) => {
+      const targetBook = loadedBooksRef.current.find((b) => b.book.id === bId);
+      if (targetBook && bookContent?.book.id !== bId) {
+        setBookContent(targetBook);
+      }
+      setCurrentChapter(ch);
+      const bName = targetBook?.book.name ?? bookContent?.book.name ?? '';
+      if (bName) {
+        recordVisit(bId, bName, ch, 1);
+      }
+      updateSettings((s) => ({
+        ...s,
+        lastRead: {
+          ...s.lastRead,
+          bookId: bId,
+          bookName: bName || s.lastRead.bookName,
+          chapterNumber: ch,
+          scrollRatio: ratio,
+        },
+      }));
+    },
+    [bookContent, recordVisit, updateSettings],
+  );
+
+  const stepBook = useCallback(
+    (delta: 1 | -1, edge?: 'start' | 'end') => {
+      if (!bookContent) return;
+      const idx = books.findIndex((b) => b.id === bookContent.book.id);
+      if (delta > 0 && idx >= 0 && idx + 1 < books.length) {
+        navigateTo(books[idx + 1].id, 1, undefined, false, edge ?? 'start', 1);
+      } else if (delta < 0 && idx > 0) {
+        const prev = books[idx - 1];
+        navigateTo(prev.id, 1, undefined, false, edge ?? 'end', -1);
+      }
+    },
+    [bookContent, books, navigateTo],
   );
 
   const stepChapter = useCallback(
@@ -420,12 +587,15 @@ export function App() {
 
   // Word selection
   const handleSelectVerseWord = useCallback(
-    (verse: number, wordIdx: number) => {
-      if (!bookContent) return;
+    (targetBookId: number, targetChapter: number, verse: number, wordIdx: number) => {
+      const targetBook =
+        loadedBooksRef.current.find((b) => b.book.id === targetBookId) ??
+        (bookContent?.book.id === targetBookId ? bookContent : null);
+      if (!targetBook) return;
       if (
         activeSelection &&
-        activeSelection.bookId === bookContent.book.id &&
-        activeSelection.chapterNumber === currentChapter &&
+        activeSelection.bookId === targetBook.book.id &&
+        activeSelection.chapterNumber === targetChapter &&
         activeSelection.startVerse === verse &&
         activeSelection.endVerse === verse &&
         activeSelection.startWordIdx === wordIdx &&
@@ -437,8 +607,8 @@ export function App() {
 
       const existingHl = archive.highlights.find(
         (h) =>
-          h.bookId === bookContent.book.id &&
-          h.chapterNumber === currentChapter &&
+          h.bookId === targetBook.book.id &&
+          h.chapterNumber === targetChapter &&
           verse >= h.verseNumber &&
           verse <= Math.max(h.verseNumber, h.endVerse) &&
           wordIdx >= (verse === h.verseNumber ? h.startWordIdx : 0) &&
@@ -449,15 +619,15 @@ export function App() {
       const ev = existingHl ? Math.max(existingHl.verseNumber, existingHl.endVerse) : verse;
       const sw = existingHl ? existingHl.startWordIdx : wordIdx;
       const ew = existingHl
-        ? Math.min(existingHl.endWordIdx, Math.max(0, bookContent.wordCountForVerse(currentChapter, ev) - 1))
+        ? Math.min(existingHl.endWordIdx, Math.max(0, targetBook.wordCountForVerse(targetChapter, ev) - 1))
         : wordIdx;
 
-      const exactQuote = bookContent.extractWordRangeQuote(currentChapter, sv, sw, ev, ew);
+      const exactQuote = targetBook.extractWordRangeQuote(targetChapter, sv, sw, ev, ew);
       setActiveSelection({
-        bookId: bookContent.book.id,
-        bookName: bookContent.book.name,
-        bookShortName: bookContent.book.shortName,
-        chapterNumber: currentChapter,
+        bookId: targetBook.book.id,
+        bookName: targetBook.book.name,
+        bookShortName: targetBook.book.shortName,
+        chapterNumber: targetChapter,
         startVerse: sv,
         endVerse: ev,
         startWordIdx: sw,
@@ -465,21 +635,24 @@ export function App() {
         exactQuote,
         referenceLabel:
           ev > sv
-            ? `${bookContent.book.shortName} ${currentChapter}:${sv}–${ev}`
-            : `${bookContent.book.shortName} ${currentChapter}:${sv}`,
+            ? `${targetBook.book.shortName} ${targetChapter}:${sv}–${ev}`
+            : `${targetBook.book.shortName} ${targetChapter}:${sv}`,
         existingHighlightId: existingHl?.id,
       });
     },
-    [bookContent, currentChapter, activeSelection, archive.highlights],
+    [bookContent, activeSelection, archive.highlights],
   );
 
   const handleSelectWholeVerse = useCallback(() => {
-    if (!bookContent || !activeSelection) return;
+    if (!activeSelection) return;
+    const targetBook =
+      loadedBooksRef.current.find((b) => b.book.id === activeSelection.bookId) ?? bookContent;
+    if (!targetBook) return;
     const lastWord = Math.max(
       0,
-      bookContent.wordCountForVerse(activeSelection.chapterNumber, activeSelection.endVerse) - 1,
+      targetBook.wordCountForVerse(activeSelection.chapterNumber, activeSelection.endVerse) - 1,
     );
-    const exactQuote = bookContent.extractWordRangeQuote(
+    const exactQuote = targetBook.extractWordRangeQuote(
       activeSelection.chapterNumber,
       activeSelection.startVerse,
       0,
@@ -559,19 +732,59 @@ export function App() {
           </button>
 
           {backStack.length > 0 && (
-            <button
-              type="button"
-              className="editorial-btn editorial-btn--compact"
-              title={`Return to ${backStack[backStack.length - 1].label}`}
-              onClick={() => {
-                const last = backStack[backStack.length - 1];
-                setBackStack((prev) => prev.slice(0, -1));
-                navigateTo(last.bookId, last.chapterNumber, last.verseNumber, false);
-              }}
-            >
-              <IconReturn size={14} />
-              <span>{backStack[backStack.length - 1].label}</span>
-            </button>
+            <div className="backstack-wrap">
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--compact backstack-trigger"
+                title={`Jump history (${backStack.length})`}
+                aria-expanded={backMenuOpen}
+                onClick={() => setBackMenuOpen((v) => !v)}
+              >
+                <IconReturn size={14} />
+                <span>{backStack[backStack.length - 1].label}</span>
+                {backStack.length > 1 && (
+                  <span className="backstack-count">{backStack.length}</span>
+                )}
+                <IconChevronDown size={12} />
+              </button>
+
+              {backMenuOpen && (
+                <div className="backstack-menu" role="menu" aria-label="Return locations">
+                  <div className="backstack-menu__head">
+                    <span>Return Stack</span>
+                    <button
+                      type="button"
+                      className="text-action"
+                      onClick={() => {
+                        setBackStack([]);
+                        setBackMenuOpen(false);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  {backStack
+                    .map((pt, origIdx) => ({ pt, origIdx }))
+                    .reverse()
+                    .map(({ pt, origIdx }) => (
+                      <button
+                        key={`${pt.bookId}:${pt.chapterNumber}:${pt.verseNumber}:${origIdx}`}
+                        type="button"
+                        role="menuitem"
+                        className="backstack-menu__item"
+                        onClick={() => {
+                          setBackStack((prev) => prev.slice(0, origIdx));
+                          setBackMenuOpen(false);
+                          navigateTo(pt.bookId, pt.chapterNumber, pt.verseNumber, false);
+                        }}
+                      >
+                        <IconReturn size={13} />
+                        <span>{pt.label}</span>
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -635,7 +848,9 @@ export function App() {
 
         {!loading && bookContent && (
           <ScrollReader
+            books={books}
             bookContent={bookContent}
+            loadedBooks={loadedBooks}
             chapterNumber={currentChapter}
             targetVerse={targetVerse}
             scrollNonce={scrollNonce}
@@ -644,6 +859,9 @@ export function App() {
             chapterAnimNonce={chapterAnimNonce}
             hasPrevChapter={hasPrevChapter}
             hasNextChapter={hasNextChapter}
+            hasPrevBook={hasPrevBook}
+            hasNextBook={hasNextBook}
+            omittedNotice={omittedNotice}
             initialPageIndex={settings.lastRead.spreadIndex ?? 0}
             initialScrollRatio={settings.lastRead.scrollRatio ?? 0}
             settings={settings}
@@ -651,6 +869,7 @@ export function App() {
             archive={archive}
             activeSelection={activeSelection}
             navRef={readerNavRef}
+            onClearOmittedNotice={() => setOmittedNotice(null)}
             onSelectVerseWord={handleSelectVerseWord}
             onSelectWholeVerse={handleSelectWholeVerse}
             onClearSelection={() => setActiveSelection(null)}
@@ -672,18 +891,41 @@ export function App() {
               if (removed) setPendingUndo({ kind: 'note', label: 'Removed margin note', item: removed });
               else setToast(`Saved note on ${activeSelection.referenceLabel}`);
             }}
+            onSaveNoteForVerse={(bId, bName, ch, v, body) => {
+              const removed = saveNote(bId, bName, ch, v, body);
+              if (removed) setPendingUndo({ kind: 'note', label: 'Removed margin note', item: removed });
+              else setToast(`Saved note on ${bName} ${ch}:${v}`);
+            }}
             onToggleBookmark={() => {
               if (!activeSelection) return;
+              const wasBookmarked = archive.bookmarks.some(
+                (b) =>
+                  b.bookId === activeSelection.bookId &&
+                  b.chapterNumber === activeSelection.chapterNumber &&
+                  b.verseNumber === activeSelection.startVerse,
+              );
               toggleBookmark(
                 activeSelection.bookId,
                 activeSelection.bookName,
                 activeSelection.chapterNumber,
                 activeSelection.startVerse,
               );
+              setToast(
+                wasBookmarked
+                  ? `Removed bookmark ${activeSelection.referenceLabel}`
+                  : `Bookmarked ${activeSelection.referenceLabel}`,
+              );
             }}
             onCopySelection={handleCopySelection}
+            onUpdateCopyFormat={(fmt) => updateSettings((s) => ({ ...s, copyFormat: fmt }))}
             onPrevChapter={() => stepChapter(-1)}
             onNextChapter={() => stepChapter(1)}
+            onPrevBook={() => stepBook(-1, 'end')}
+            onNextBook={() => stepBook(1, 'start')}
+            onEnsureNextBook={ensureNextBook}
+            onEnsurePrevBook={ensurePrevBook}
+            onActiveScrollChapter={handleActiveScrollChapter}
+            onScrubToPassage={(bId, ch) => navigateTo(bId, ch, undefined, false, 'start')}
             onJumpTo={(bId, ch, v) => navigateTo(bId, ch, v, true)}
             onScrollProgress={(ratio) => stageRef.current?.setScrollFactor(ratio)}
             onPersistPosition={handlePersistPosition}
@@ -742,6 +984,10 @@ export function App() {
           const removed = removeNote(vid);
           if (removed) setPendingUndo({ kind: 'note', label: 'Removed margin note', item: removed });
         }}
+        onRemoveBookmark={(vid) => {
+          const removed = removeBookmark(vid);
+          if (removed) setPendingUndo({ kind: 'bookmark', label: 'Removed bookmark', item: removed });
+        }}
         onClose={() => setArchiveOpen(false)}
       />
 
@@ -774,7 +1020,8 @@ export function App() {
               className="toast-bar__undo"
               onClick={() => {
                 if (pendingUndo.kind === 'highlight') restoreHighlight(pendingUndo.item);
-                else restoreNote(pendingUndo.item);
+                else if (pendingUndo.kind === 'note') restoreNote(pendingUndo.item);
+                else restoreBookmark(pendingUndo.item);
                 setPendingUndo(null);
               }}
             >

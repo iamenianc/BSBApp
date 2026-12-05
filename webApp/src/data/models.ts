@@ -123,6 +123,13 @@ export interface BookBundle {
   omittedVerses: OmittedVerseEntity[];
 }
 
+export interface BookSectionItem {
+  blockId: number;
+  chapterNumber: number;
+  verseNumber: number;
+  title: string;
+}
+
 export interface BookContent {
   book: BookEntity;
   chapters: ChapterEntity[];
@@ -134,6 +141,8 @@ export interface BookContent {
   crossRefsByBlock: Map<number, CrossRefEntity[]>;
   crossRefsByVerse: Map<string, CrossRefEntity[]>;
   omittedByVerse: Map<string, OmittedVerseEntity>;
+  firstContentBlockIdByVerse: Map<string, number>;
+  lastContentBlockIdByVerse: Map<string, number>;
   segmentWordOffset: Map<string, number>;
   blocksForChapter: (chapter: number) => BlockEntity[];
   verseText: (chapter: number, verse: number) => string;
@@ -206,7 +215,7 @@ export type CopyFormat = 'WITH_CITATION' | 'PLAIN_PROSE' | 'WITH_VERSE_NUMBERS';
 export type ChapterNumeralStyle = 'MARGIN' | 'DROP';
 export type SearchScopeFilter = 'ALL' | 'OT' | 'NT' | 'CURRENT_BOOK';
 export type HighlightColorKey = 'OCHRE' | 'SAGE' | 'SLATE' | 'ROSE';
-export type HighlightStyleKey = 'WASH' | 'UNDERLINE';
+export type HighlightStyleKey = 'WASH' | 'UNDERLINE' | 'LEFT_BAR';
 
 export type ArchiveTab = 'HIGHLIGHTS' | 'NOTES' | 'BOOKMARKS' | 'HISTORY';
 export type TestamentFilter = 'ALL' | 'OT' | 'NT';
@@ -363,7 +372,7 @@ export const DEFAULT_ARCHIVE: WebUserArchive = {
   visitedChaptersByBook: {},
 };
 
-export const POETRY_STYLES = new Set(['q1', 'q2', 'qr', 'li1', 'li2', 'd']);
+export const POETRY_STYLES = new Set(['q1', 'q2', 'qr', 'li1', 'li2']);
 
 export function verseKey(chapter: number, verse: number): string {
   return `${chapter}:${verse}`;

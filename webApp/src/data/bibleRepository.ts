@@ -3,6 +3,7 @@ import {
   type BookBundle,
   type BookContent,
   type BookEntity,
+  type BookSectionItem,
   type CanonOrder,
   type CrossRefEntity,
   type CrossRefPreview,
@@ -97,10 +98,30 @@ function createBookContent(bundle: BookBundle): BookContent {
   }
 
   const blocksByChapter = new Map<number, BlockEntity[]>();
+  const firstContentBlockIdByVerse = new Map<string, number>();
+  const lastContentBlockIdByVerse = new Map<string, number>();
   for (const b of bundle.blocks) {
     const list = blocksByChapter.get(b.chapterNumber);
     if (list) list.push(b);
     else blocksByChapter.set(b.chapterNumber, [b]);
+
+    if (b.isHeading === 0 && b.isParallelRef === 0 && b.style !== 'b') {
+      const segs = segmentsByBlock.get(b.id);
+      if (segs && segs.length > 0) {
+        for (const seg of segs) {
+          const vk = verseKey(b.chapterNumber, seg.verseNumber);
+          if (!firstContentBlockIdByVerse.has(vk)) firstContentBlockIdByVerse.set(vk, b.id);
+          lastContentBlockIdByVerse.set(vk, b.id);
+        }
+      } else if (b.startVerse != null) {
+        const ev = b.endVerse ?? b.startVerse;
+        for (let v = b.startVerse; v <= ev; v++) {
+          const vk = verseKey(b.chapterNumber, v);
+          if (!firstContentBlockIdByVerse.has(vk)) firstContentBlockIdByVerse.set(vk, b.id);
+          lastContentBlockIdByVerse.set(vk, b.id);
+        }
+      }
+    }
   }
 
   // Compute cumulative whole-verse word offsets across multi-line poetic segments
@@ -199,6 +220,8 @@ function createBookContent(bundle: BookBundle): BookContent {
     crossRefsByBlock,
     crossRefsByVerse,
     omittedByVerse,
+    firstContentBlockIdByVerse,
+    lastContentBlockIdByVerse,
     segmentWordOffset,
     blocksForChapter: (ch) => blocksByChapter.get(ch) ?? [],
     verseText,
@@ -239,7 +262,7 @@ class BibleRepository {
     return content;
   }
 
-  async getCrossRefPreviews(crossRefs: CrossRefEntity[]): Promise<CrossRefPreview[]> {
+  async getCrossRefPreviews(crossRefs: CrossRefEntity[], maxVersesPerRef = 4): Promise<CrossRefPreview[]> {
     if (crossRefs.length === 0) return [];
     const books = await this.getBooks();
     const map = new Map(books.map((b) => [b.id, b]));
@@ -249,14 +272,14 @@ class BibleRepository {
       const book = map.get(xref.targetBookId);
       if (!book) continue;
       const startV = xref.targetStartVerse ?? 1;
-      const endV = Math.min(xref.targetEndVerse ?? startV, startV + 3);
+      const endV = Math.min(xref.targetEndVerse ?? startV, startV + maxVersesPerRef - 1);
       let previewText = '';
       try {
         const target = await this.getBookContent(xref.targetBookId);
         const pieces: string[] = [];
         for (let v = startV; v <= endV; v++) {
           const t = target.verseText(xref.targetStartChapter, v);
-          if (t) pieces.push(t);
+          if (t) pieces.push(endV > startV ? `${v} ${t}` : t);
         }
         previewText = pieces.join(' ');
       } catch {
@@ -265,6 +288,21 @@ class BibleRepository {
       results.push({ crossRef: xref, targetBookName: book.name, previewText });
     }
     return results;
+  }
+
+  getBookSections(content: BookContent): BookSectionItem[] {
+    const out: BookSectionItem[] = [];
+    for (const b of content.blocks) {
+      if (b.isHeading === 1 && b.isParallelRef === 0 && b.text.trim()) {
+        out.push({
+          blockId: b.id,
+          chapterNumber: b.chapterNumber,
+          verseNumber: b.startVerse ?? 1,
+          title: b.text.trim(),
+        });
+      }
+    }
+    return out;
   }
 
   private async getSearchCorpus(): Promise<SearchVerseRow[]> {
@@ -295,20 +333,23 @@ class BibleRepository {
     return rows;
   }
 
-  async search(
+  async searchDetailed(
     rawQuery: string,
     scope: SearchScopeFilter = 'ALL',
     bookIdFilter?: number,
+    options: { caseSensitiveLord?: boolean; genre?: string | null } = {},
     limit = 150,
-  ): Promise<SearchResultItem[]> {
+  ): Promise<{ items: SearchResultItem[]; elapsedMs: number; terms: string[] }> {
+    const t0 = performance.now();
     const trimmed = rawQuery.trim();
-    if (!trimmed) return [];
+    if (!trimmed) return { items: [], elapsedMs: 0, terms: [] };
 
     const books = await this.getBooks();
     const booksMap = new Map(books.map((b) => [b.id, b]));
     const verses = await this.getSearchCorpus();
-    const terms = extractSearchTerms(normalizePunctuation(trimmed)).map((t) => t.toLowerCase());
-    if (terms.length === 0) return [];
+    const rawTerms = extractSearchTerms(normalizePunctuation(trimmed));
+    const lowerTerms = rawTerms.map((t) => t.toLowerCase());
+    if (lowerTerms.length === 0) return { items: [], elapsedMs: 0, terms: [] };
 
     const results: SearchResultItem[] = [];
     for (const row of verses) {
@@ -318,9 +359,17 @@ class BibleRepository {
       if (!book) continue;
       if (scope === 'OT' && book.testament !== 'OT') continue;
       if (scope === 'NT' && book.testament !== 'NT') continue;
+      if (options.genre && book.genre.toLowerCase() !== options.genre.toLowerCase()) continue;
 
-      const normText = normalizePunctuation(row.text).toLowerCase();
-      if (terms.every((t) => normText.includes(t))) {
+      const normRaw = normalizePunctuation(row.text);
+      const normLower = normRaw.toLowerCase();
+      const matched = rawTerms.every((rawTerm, idx) => {
+        if (options.caseSensitiveLord && rawTerm === 'LORD') {
+          return /\bLORD\b/.test(normRaw);
+        }
+        return normLower.includes(lowerTerms[idx]);
+      });
+      if (matched) {
         results.push({
           bookId: row.bookId,
           bookName: book.name,
@@ -333,7 +382,21 @@ class BibleRepository {
         });
       }
     }
-    return results;
+    return {
+      items: results,
+      elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+      terms: rawTerms,
+    };
+  }
+
+  async search(
+    rawQuery: string,
+    scope: SearchScopeFilter = 'ALL',
+    bookIdFilter?: number,
+    limit = 150,
+  ): Promise<SearchResultItem[]> {
+    const res = await this.searchDetailed(rawQuery, scope, bookIdFilter, {}, limit);
+    return res.items;
   }
 
   async parseReference(input: string): Promise<{ book: BookEntity; chapter: number; verse: number } | null> {
