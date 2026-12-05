@@ -17,12 +17,12 @@ function normalizeArchive(raw: unknown): WebUserArchive {
   if (!raw || typeof raw !== 'object') return DEFAULT_ARCHIVE;
   const obj = raw as Partial<WebUserArchive>;
   const rawSettings = (obj.settings ?? {}) as Partial<ReaderSettings> & { readingMode?: string };
-  // Map legacy PAGINATED mode from older Kotlin Wasm store to CODEX
+  // Map legacy CODEX mode seamlessly to crisp native PAGINATED mode
   const readingMode =
     rawSettings.readingMode === 'SCROLL'
       ? 'SCROLL'
-      : rawSettings.readingMode === 'CODEX' || rawSettings.readingMode === 'PAGINATED'
-        ? 'CODEX'
+      : rawSettings.readingMode === 'PAGINATED' || rawSettings.readingMode === 'CODEX'
+        ? 'PAGINATED'
         : DEFAULT_SETTINGS.readingMode;
 
   return {

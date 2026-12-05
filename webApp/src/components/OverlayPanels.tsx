@@ -12,7 +12,6 @@ import type {
   WebUserArchive,
 } from '../data/models';
 import { FONT_LIST, THEME_LIST } from '../theme/palettes';
-import type { CanonBookHover } from '../three/CodexScene';
 import { IconClose } from './Icons';
 
 /* ---------------- Native Modal Dialog Wrapper (Modern Web Guidance) ---------------- */
@@ -88,98 +87,86 @@ export function ModalDialog({ open, title, onClose, wide, children }: ModalDialo
   );
 }
 
-/* ---------------- Books & Chapters Picker (Paired with Live 3D Canon Shelf) ---------------- */
+/* ---------------- Books & Chapters Dialog (Clean Editorial Index — No 3D Books) ---------------- */
 
-interface BooksPickerPanelProps {
+interface BooksDialogProps {
+  open: boolean;
   books: BookEntity[];
   currentBookId: number;
   currentChapter: number;
   canonOrder: CanonOrder;
-  testamentFilter: TestamentFilter;
+  filterTestament: TestamentFilter;
   visitedChaptersByBook: Record<number, number[]>;
-  hoveredCanon: CanonBookHover | null;
-  selectedBookForChapters: BookEntity | null;
-  onSelectBookForChapters: (book: BookEntity | null) => void;
+  onChangeFilterTestament: (filter: TestamentFilter) => void;
   onChangeCanonOrder: (order: CanonOrder) => void;
-  onChangeTestamentFilter: (filter: TestamentFilter) => void;
   onSelectPassage: (bookId: number, chapter: number, verse?: number) => void;
   onQuickJump: (query: string) => void;
   onClose: () => void;
 }
 
-export function BooksPickerPanel({
+export function BooksDialog({
+  open,
   books,
   currentBookId,
   currentChapter,
   canonOrder,
-  testamentFilter,
+  filterTestament,
   visitedChaptersByBook,
-  hoveredCanon,
-  selectedBookForChapters,
-  onSelectBookForChapters,
+  onChangeFilterTestament,
   onChangeCanonOrder,
-  onChangeTestamentFilter,
   onSelectPassage,
   onQuickJump,
   onClose,
-}: BooksPickerPanelProps) {
+}: BooksDialogProps) {
   const [jumpQuery, setJumpQuery] = useState('');
+  const [selectedBookId, setSelectedBookId] = useState<number>(currentBookId);
+
+  useEffect(() => {
+    if (open) setSelectedBookId(currentBookId);
+  }, [open, currentBookId]);
 
   const filteredBooks = useMemo(() => {
-    if (testamentFilter === 'ALL') return books;
-    return books.filter((b) => b.testament === testamentFilter);
-  }, [books, testamentFilter]);
+    if (filterTestament === 'ALL') return books;
+    return books.filter((b) => b.testament === filterTestament);
+  }, [books, filterTestament]);
 
   const activeBook =
-    selectedBookForChapters ?? books.find((b) => b.id === currentBookId) ?? books[0] ?? null;
+    books.find((b) => b.id === selectedBookId) ?? filteredBooks[0] ?? books[0] ?? null;
 
   return (
-    <div className="canon-picker-overlay">
-      {/* Hover tooltip from Three.js 3D Canon Shelf */}
-      {hoveredCanon && (
-        <div
-          className="canon-tooltip"
-          style={{
-            left: `${Math.min(window.innerWidth - 220, hoveredCanon.screenX + 14)}px`,
-            top: `${Math.max(60, hoveredCanon.screenY - 38)}px`,
+    <ModalDialog open={open} title="Books & Chapters" onClose={onClose} wide>
+      <div className="picker-bar">
+        <form
+          className="quick-jump-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (jumpQuery.trim()) {
+              onQuickJump(jumpQuery.trim());
+              setJumpQuery('');
+            }
           }}
         >
-          <strong>{hoveredCanon.book.name}</strong>
-          <span>
-            {hoveredCanon.book.chapterCount} ch · {hoveredCanon.book.genre}
-          </span>
-        </div>
-      )}
+          <input
+            type="search"
+            className="editorial-input"
+            autoFocus
+            placeholder="Jump to reference (e.g. John 3:16, Ps 23)…"
+            value={jumpQuery}
+            onChange={(e) => setJumpQuery(e.target.value)}
+          />
+          <button type="submit" className="editorial-btn editorial-btn--primary">
+            Go
+          </button>
+        </form>
 
-      {/* Architectural bottom/side drawer leaving top 3D Canon Shelf completely unobstructed */}
-      <section className="picker-drawer" aria-label="Books and Chapters">
-        <header className="picker-drawer__bar">
-          <form
-            className="quick-jump-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (jumpQuery.trim()) onQuickJump(jumpQuery.trim());
-            }}
-          >
-            <input
-              type="search"
-              className="editorial-input"
-              placeholder="Jump to reference (e.g. John 3:16, Ps 23)…"
-              value={jumpQuery}
-              onChange={(e) => setJumpQuery(e.target.value)}
-            />
-            <button type="submit" className="editorial-btn editorial-btn--primary">
-              Go
-            </button>
-          </form>
-
+        <div className="picker-bar__filters">
           <div className="segmented-group" role="group" aria-label="Testament filter">
             {(['ALL', 'OT', 'NT'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
-                className={`editorial-btn editorial-btn--compact ${testamentFilter === t ? 'is-active' : ''}`}
-                onClick={() => onChangeTestamentFilter(t)}
+                className={`editorial-btn editorial-btn--compact ${filterTestament === t ? 'is-active' : ''}`}
+                onClick={() => onChangeFilterTestament(t)}
               >
                 {t}
               </button>
@@ -193,66 +180,63 @@ export function BooksPickerPanel({
               onChangeCanonOrder(canonOrder === 'PROTESTANT' ? 'TANAKH' : 'PROTESTANT')
             }
           >
-            {canonOrder === 'PROTESTANT' ? 'Protestant Order' : 'Tanakh Order'}
+            {canonOrder === 'PROTESTANT' ? 'Protestant' : 'Tanakh'}
           </button>
-
-          <button type="button" className="icon-btn" aria-label="Close Books" onClick={onClose}>
-            <IconClose size={18} />
-          </button>
-        </header>
-
-        <div className="picker-drawer__split">
-          <div className="picker-books-list">
-            {filteredBooks.map((book) => {
-              const isSelected = activeBook?.id === book.id;
-              const visited = visitedChaptersByBook[book.id]?.length ?? 0;
-              return (
-                <button
-                  key={book.id}
-                  type="button"
-                  className={`picker-book-row ${isSelected ? 'is-selected' : ''}`}
-                  onClick={() => onSelectBookForChapters(book)}
-                >
-                  <span className="picker-book-row__name">{book.name}</span>
-                  <span className="picker-book-row__meta">
-                    {visited > 0 ? `${visited}/${book.chapterCount}` : `${book.chapterCount} ch`}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {activeBook && (
-            <div className="picker-chapters-pane">
-              <div className="picker-chapters-pane__head">
-                <h2>{activeBook.name}</h2>
-                <span>
-                  {activeBook.testament} · {activeBook.genre}
-                </span>
-              </div>
-              <div className="chapter-grid">
-                {Array.from({ length: activeBook.chapterCount }, (_, i) => i + 1).map((ch) => {
-                  const isCurrent =
-                    activeBook.id === currentBookId && ch === currentChapter;
-                  const isVisited =
-                    visitedChaptersByBook[activeBook.id]?.includes(ch) ?? false;
-                  return (
-                    <button
-                      key={ch}
-                      type="button"
-                      className={`chapter-cell ${isCurrent ? 'is-current' : ''} ${isVisited ? 'is-visited' : ''}`}
-                      onClick={() => onSelectPassage(activeBook.id, ch, 1)}
-                    >
-                      {ch}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
-      </section>
-    </div>
+      </div>
+
+      <div className="picker-split">
+        <div className="picker-books-list">
+          {filteredBooks.map((book) => {
+            const isSelected = activeBook?.id === book.id;
+            const visited = visitedChaptersByBook[book.id]?.length ?? 0;
+            return (
+              <button
+                key={book.id}
+                type="button"
+                className={`picker-book-row ${isSelected ? 'is-selected' : ''}`}
+                onClick={() => setSelectedBookId(book.id)}
+              >
+                <span className="picker-book-row__name">{book.name}</span>
+                <span className="picker-book-row__meta">
+                  {visited > 0 ? `${visited}/${book.chapterCount}` : `${book.chapterCount} ch`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeBook && (
+          <div className="picker-chapters-pane">
+            <div className="picker-chapters-pane__head">
+              <h2>{activeBook.name}</h2>
+              <span>
+                {activeBook.testament} · {activeBook.genre}
+              </span>
+            </div>
+            <div className="chapter-grid">
+              {Array.from({ length: activeBook.chapterCount }, (_, i) => i + 1).map((ch) => {
+                const isCurrent = activeBook.id === currentBookId && ch === currentChapter;
+                const isVisited = visitedChaptersByBook[activeBook.id]?.includes(ch) ?? false;
+                return (
+                  <button
+                    key={ch}
+                    type="button"
+                    className={`chapter-cell ${isCurrent ? 'is-current' : ''} ${isVisited ? 'is-visited' : ''}`}
+                    onClick={() => {
+                      onSelectPassage(activeBook.id, ch, 1);
+                      onClose();
+                    }}
+                  >
+                    {ch}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </ModalDialog>
   );
 }
 
@@ -387,7 +371,6 @@ export function ArchiveDialog({
   onRemoveNote,
   onClose,
 }: ArchiveDialogProps) {
-
   return (
     <ModalDialog open={open} title="Study Archive" onClose={onClose} wide>
       <div className="segmented-group archive-tabs" role="tablist">
@@ -415,7 +398,7 @@ export function ArchiveDialog({
       <div className="archive-list">
         {tab === 'HIGHLIGHTS' &&
           (archive.highlights.length === 0 ? (
-            <p className="empty-state">No highlights yet. Switch to Scroll mode and click any word to highlight.</p>
+            <p className="empty-state">No highlights yet. Click any word while reading to highlight.</p>
           ) : (
             [...archive.highlights].reverse().map((hl) => (
               <div key={hl.id} className="archive-row">
@@ -680,19 +663,19 @@ export function DisplaySettingsDialog({
         <label className="toggle-row">
           <input
             type="checkbox"
-            checked={settings.ambientAtmosphere}
-            onChange={(e) => onUpdate((s) => ({ ...s, ambientAtmosphere: e.target.checked }))}
+            checked={settings.pageTurnAnimations}
+            onChange={(e) => onUpdate((s) => ({ ...s, pageTurnAnimations: e.target.checked }))}
           />
-          <span>Ambient paper shader &amp; lamp atmosphere</span>
+          <span>3D transition animations (page sweep &amp; chapter ripple)</span>
         </label>
 
         <label className="toggle-row">
           <input
             type="checkbox"
-            checked={settings.pageTurnAnimations}
-            onChange={(e) => onUpdate((s) => ({ ...s, pageTurnAnimations: e.target.checked }))}
+            checked={settings.ambientAtmosphere}
+            onChange={(e) => onUpdate((s) => ({ ...s, ambientAtmosphere: e.target.checked }))}
           />
-          <span>3D page-turn curl animations</span>
+          <span>Ambient rag-paper light &amp; subtle atmosphere</span>
         </label>
       </div>
 
@@ -745,17 +728,12 @@ export function DisplaySettingsDialog({
       </div>
 
       <div className="settings-section">
-        <h2 className="settings-label">Navigation & Shortcuts</h2>
-        <div className="shortcuts-grid">
-          <span><kbd>←</kbd> <kbd>→</kbd> / <kbd>Space</kbd> Turn page</span>
-          <span><kbd>[</kbd> <kbd>]</kbd> Prev / next chapter</span>
-          <span><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> Zoom / type size</span>
-          <span><kbd>/</kbd> or <kbd>Ctrl+K</kbd> Search</span>
-          <span><kbd>G</kbd> Books & 3D Canon</span>
-          <span><kbd>M</kbd> Switch Codex / Scroll</span>
-          <span><kbd>A</kbd> Archive · <kbd>T</kbd> Settings</span>
-          <span>Touch: Swipe to turn · Pinch or double-tap to zoom</span>
-        </div>
+        <h2 className="settings-label">Controls &amp; Shortcuts</h2>
+        <p className="shortcuts-hint">
+          <code>←</code> / <code>→</code> or <code>Space</code> pages · <code>[</code> / <code>]</code> chapters ·{' '}
+          <code>+</code> / <code>-</code> / <code>0</code> text size · <code>/</code> or <code>Ctrl+K</code> search ·{' '}
+          <code>B</code> books · <code>M</code> mode · <code>T</code> settings · Pinch &amp; swipe on touch.
+        </p>
       </div>
     </ModalDialog>
   );

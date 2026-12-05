@@ -200,7 +200,7 @@ export type FontChoice =
   | 'ALEGREYA'
   | 'ATKINSON_HYPERLEGIBLE';
 
-export type ReadingMode = 'SCROLL' | 'CODEX';
+export type ReadingMode = 'PAGINATED' | 'SCROLL';
 export type CanonOrder = 'PROTESTANT' | 'TANAKH';
 export type CopyFormat = 'WITH_CITATION' | 'PLAIN_PROSE' | 'WITH_VERSE_NUMBERS';
 export type ChapterNumeralStyle = 'MARGIN' | 'DROP';
@@ -326,7 +326,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   fontSizeSp: 19,
   lineHeightMultiplier: 1.62,
   marginScale: 1.0,
-  readingMode: 'CODEX',
+  readingMode: 'PAGINATED',
   redLetterEnabled: true,
   justifyText: true,
   showVerseNumbers: false,

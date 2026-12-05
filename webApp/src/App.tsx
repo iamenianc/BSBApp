@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CodexOverlay } from './components/CodexOverlay';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   IconArchive,
   IconBooks,
@@ -11,11 +10,11 @@ import {
 } from './components/Icons';
 import {
   ArchiveDialog,
-  BooksPickerPanel,
+  BooksDialog,
   DisplaySettingsDialog,
   SearchDialog,
 } from './components/OverlayPanels';
-import { ScrollReader } from './components/ScrollReader';
+import { type ReaderNavHandle, ScrollReader } from './components/ScrollReader';
 import { bibleRepo } from './data/bibleRepository';
 import {
   type ActiveTextSelection,
@@ -30,13 +29,7 @@ import {
 } from './data/models';
 import { useUserArchive } from './data/userStore';
 import { FONTS, PALETTES, applyPaletteToDocument } from './theme/palettes';
-import type { CanonBookHover, CodexSpreadTextures, StageMode } from './three/CodexScene';
 import { ThreeStage, type ThreeStageHandle } from './three/ThreeStage';
-import {
-  type CodexPageData,
-  paginateChapterForCodex,
-  renderCodexPageCanvas,
-} from './three/pageRenderer';
 
 type UndoAction =
   | { kind: 'highlight'; label: string; item: HighlightItem }
@@ -57,7 +50,6 @@ export function App() {
     archive,
     updateSettings,
     recordVisit,
-    updateReadingPosition,
     upsertHighlight,
     removeHighlight,
     restoreHighlight,
@@ -72,6 +64,7 @@ export function App() {
 
   const settings = archive.settings;
   const stageRef = useRef<ThreeStageHandle | null>(null);
+  const readerNavRef = useRef<ReaderNavHandle | null>(null);
 
   // System dark mode tracking (with change listener per Modern Web Guidance)
   const [systemDark, setSystemDark] = useState<boolean>(() =>
@@ -96,18 +89,6 @@ export function App() {
     applyPaletteToDocument(palette, font);
   }, [palette, font]);
 
-  // Fonts readiness for crisp CanvasTexture rendering
-  const [fontsLoadedNonce, setFontsLoadedNonce] = useState(0);
-  useEffect(() => {
-    let active = true;
-    document.fonts.ready.then(() => {
-      if (active) setFontsLoadedNonce((n) => n + 1);
-    });
-    return () => {
-      active = false;
-    };
-  }, [settings.fontChoice]);
-
   // Core navigation state
   const [books, setBooks] = useState<BookEntity[]>([]);
   const [bookContent, setBookContent] = useState<BookContent | null>(null);
@@ -117,58 +98,34 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [backStack, setBackStack] = useState<JumpReturnPoint[]>([]);
 
-  // Overlays
+  // Native dialogs
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [selectedBookForChapters, setSelectedBookForChapters] = useState<BookEntity | null>(null);
-  const [hoveredCanon, setHoveredCanon] = useState<CanonBookHover | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // Reader interaction state (restored from persisted lastRead)
+  // Reader interaction state
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
-  const [spreadIndex, setSpreadIndex] = useState(() => settings.lastRead.spreadIndex ?? 0);
-  const [portraitSide, setPortraitSide] = useState<'left' | 'right'>(
-    () => settings.lastRead.portraitSide ?? 'left',
-  );
-  const scrollSaveTimerRef = useRef<number | null>(null);
-  const [isPortrait, setIsPortrait] = useState(() => window.innerWidth / Math.max(1, window.innerHeight) < 0.85);
-  useEffect(() => {
-    const onResize = () => setIsPortrait(window.innerWidth / Math.max(1, window.innerHeight) < 0.85);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<UndoAction | null>(null);
-
-  const setCodexZoom = useCallback(
-    (nextZoom: number) => {
-      const clamped = Math.round(Math.max(0.85, Math.min(1.85, nextZoom)) * 100) / 100;
-      updateSettings((s) => ({ ...s, codexZoom: clamped }));
-      if (clamped <= 1.02) stageRef.current?.resetCodexPan();
-    },
-    [updateSettings],
-  );
-
-  const stepFontSize = useCallback(
-    (delta: number) => {
-      updateSettings((s) => {
-        const next = Math.max(14, Math.min(30, s.fontSizeSp + delta));
-        setToast(`Type size ${next}px`);
-        return { ...s, fontSizeSp: next };
-      });
-    },
-    [updateSettings],
-  );
 
   useEffect(() => {
     if (!toast && !pendingUndo) return;
     const t = window.setTimeout(() => {
       setToast(null);
       setPendingUndo(null);
-    }, 4200);
+    }, 3600);
     return () => window.clearTimeout(t);
   }, [toast, pendingUndo]);
+
+  const handleStepFontSize = useCallback(
+    (nextSize: number) => {
+      const clamped = Math.max(14, Math.min(30, Math.round(nextSize)));
+      updateSettings((s) => (s.fontSizeSp === clamped ? s : { ...s, fontSizeSp: clamped }));
+      setToast(`Type size ${clamped}px`);
+    },
+    [updateSettings],
+  );
 
   // Load books list when canon order changes
   useEffect(() => {
@@ -181,7 +138,7 @@ export function App() {
     };
   }, [settings.canonOrder]);
 
-  // Initial startup (check URL hash #JHN/3/16 or saved lastRead)
+  // Initial startup (check URL hash #JHN/3/16 or persisted lastRead)
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -217,10 +174,6 @@ export function App() {
         setBookContent(loaded);
         setCurrentChapter(Math.max(1, Math.min(startChapter, loaded.book.chapterCount)));
         setTargetVerse(startVerse);
-        if (hash) {
-          setSpreadIndex(0);
-          setPortraitSide('left');
-        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -244,7 +197,8 @@ export function App() {
 
   const navigateTo = useCallback(
     async (bookId: number, chapter: number, verse?: number, pushReturn = true) => {
-      if (pushReturn && bookContent && (bookContent.book.id !== bookId || currentChapter !== chapter)) {
+      const bookChanged = bookContent != null && bookContent.book.id !== bookId;
+      if (pushReturn && bookContent && (bookChanged || currentChapter !== chapter)) {
         const pt: JumpReturnPoint = {
           bookId: bookContent.book.id,
           bookShortName: bookContent.book.shortName,
@@ -257,7 +211,6 @@ export function App() {
 
       setActiveSelection(null);
       setPickerOpen(false);
-      setSelectedBookForChapters(null);
 
       const loaded =
         bookContent?.book.id === bookId ? bookContent : await bibleRepo.getBookContent(bookId);
@@ -274,21 +227,35 @@ export function App() {
         }
       }
 
+      if (bookChanged) {
+        stageRef.current?.triggerBookRipple();
+      }
+
       setBookContent(loaded);
       setCurrentChapter(clampedCh);
       setTargetVerse(resolvedVerse);
-      setSpreadIndex(0);
-      setPortraitSide('left');
-      stageRef.current?.resetCodexPan();
       setScrollNonce((n) => n + 1);
       recordVisit(loaded.book.id, loaded.book.name, clampedCh, resolvedVerse ?? 1);
+      updateSettings((s) => ({
+        ...s,
+        lastRead: {
+          ...s.lastRead,
+          bookId: loaded.book.id,
+          bookName: loaded.book.name,
+          chapterNumber: clampedCh,
+          verseNumber: resolvedVerse ?? 1,
+          spreadIndex: 0,
+          scrollRatio: 0,
+        },
+      }));
     },
-    [bookContent, currentChapter, activeSelection, recordVisit],
+    [bookContent, currentChapter, activeSelection, recordVisit, updateSettings],
   );
 
   const stepChapter = useCallback(
     (delta: number) => {
       if (!bookContent) return;
+      stageRef.current?.triggerPageSweep(delta > 0 ? 1 : -1);
       const nextCh = currentChapter + delta;
       if (nextCh >= 1 && nextCh <= bookContent.book.chapterCount) {
         navigateTo(bookContent.book.id, nextCh, 1, false);
@@ -305,307 +272,106 @@ export function App() {
     [bookContent, currentChapter, books, navigateTo],
   );
 
-  // Paginate current chapter for 3D Codex
-  const codexPages: CodexPageData[] = useMemo(() => {
-    if (!bookContent) return [];
-    // Include fontsLoadedNonce so pages re-measure once webfont finishes loading
-    void fontsLoadedNonce;
-    return paginateChapterForCodex(
-      bookContent,
-      currentChapter,
-      settings,
-      palette,
-      font,
-      archive.highlights,
-    );
-  }, [bookContent, currentChapter, settings, palette, font, archive.highlights, fontsLoadedNonce]);
-
-  const spreadCount = Math.max(1, Math.ceil(codexPages.length / 2));
-  const clampedSpreadIdx = Math.min(spreadIndex, spreadCount - 1);
-
-  const renderSpreadCanvases = useCallback(
-    (sIdx: number) => {
-      const leftPage = codexPages[sIdx * 2] ?? null;
-      const rightPage = codexPages[sIdx * 2 + 1] ?? null;
-      return {
-        left: renderCodexPageCanvas(leftPage, 'left', palette, font, settings, codexPages.length),
-        right: renderCodexPageCanvas(rightPage, 'right', palette, font, settings, codexPages.length),
-      };
+  const handlePersistPosition = useCallback(
+    (pageIndex: number, scrollRatio: number) => {
+      updateSettings((s) => ({
+        ...s,
+        lastRead: {
+          ...s.lastRead,
+          spreadIndex: pageIndex,
+          scrollRatio,
+        },
+      }));
     },
-    [codexPages, palette, font, settings],
+    [updateSettings],
   );
 
-  const spreadTextures: CodexSpreadTextures | null = useMemo(() => {
-    if (codexPages.length === 0) return null;
-    const cur = renderSpreadCanvases(clampedSpreadIdx);
-    const next = clampedSpreadIdx + 1 < spreadCount ? renderSpreadCanvases(clampedSpreadIdx + 1) : null;
-    return {
-      left: cur.left,
-      right: cur.right,
-      nextLeft: next?.left,
-      nextRight: next?.right,
-    };
-  }, [codexPages.length, clampedSpreadIdx, spreadCount, renderSpreadCanvases]);
-
-  const handleNextSpread = useCallback(() => {
-    stageRef.current?.resetCodexPan();
-    if (isPortrait && portraitSide === 'left' && codexPages[clampedSpreadIdx * 2 + 1]) {
-      setPortraitSide('right');
-      return;
-    }
-    if (clampedSpreadIdx + 1 < spreadCount) {
-      const cur = renderSpreadCanvases(clampedSpreadIdx);
-      const next = renderSpreadCanvases(clampedSpreadIdx + 1);
-      if (stageRef.current) {
-        stageRef.current.triggerPageTurn(
-          1,
-          cur.right,
-          next.left,
-          cur.left,
-          next.right,
-          () => {
-            setSpreadIndex((i) => Math.min(spreadCount - 1, i + 1));
-            setPortraitSide('left');
-          },
-        );
-      } else {
-        setSpreadIndex((i) => Math.min(spreadCount - 1, i + 1));
-        setPortraitSide('left');
-      }
-    } else {
-      stepChapter(1);
-    }
-  }, [isPortrait, portraitSide, codexPages, clampedSpreadIdx, spreadCount, renderSpreadCanvases, stepChapter]);
-
-  const handlePrevSpread = useCallback(() => {
-    stageRef.current?.resetCodexPan();
-    if (isPortrait && portraitSide === 'right') {
-      setPortraitSide('left');
-      return;
-    }
-    if (clampedSpreadIdx > 0) {
-      const cur = renderSpreadCanvases(clampedSpreadIdx);
-      const prev = renderSpreadCanvases(clampedSpreadIdx - 1);
-      if (stageRef.current) {
-        stageRef.current.triggerPageTurn(
-          -1,
-          prev.right,
-          cur.left,
-          prev.left,
-          cur.right,
-          () => {
-            setSpreadIndex((i) => Math.max(0, i - 1));
-            setPortraitSide(isPortrait ? 'right' : 'left');
-          },
-        );
-      } else {
-        setSpreadIndex((i) => Math.max(0, i - 1));
-        setPortraitSide(isPortrait ? 'right' : 'left');
-      }
-    } else {
-      stepChapter(-1);
-    }
-  }, [isPortrait, portraitSide, clampedSpreadIdx, renderSpreadCanvases, stepChapter]);
-
-  // Persist exact Codex spread & portrait page side whenever user turns pages
-  useEffect(() => {
-    if (loading) return;
-    updateReadingPosition({ spreadIndex, portraitSide });
-  }, [loading, spreadIndex, portraitSide, updateReadingPosition]);
-
-  // Overall progress through the 66-book Bible (drives 3D left/right page stack thickness)
-  const bookProgress = useMemo(() => {
-    if (!bookContent || books.length === 0) return 0.1;
-    let totalChapters = 0;
-    let chaptersBefore = 0;
-    for (const b of books) {
-      if (b.id === bookContent.book.id) {
-        chaptersBefore = totalChapters + (currentChapter - 1);
-      }
-      totalChapters += b.chapterCount;
-    }
-    return totalChapters > 0 ? chaptersBefore / totalChapters : 0.1;
-  }, [books, bookContent, currentChapter]);
-
-  const activePageIdx = clampedSpreadIdx * 2 + (isPortrait && portraitSide === 'right' ? 1 : 0);
-
-  const verseRangeLabel = useMemo(() => {
-    if (!bookContent) return '';
-    if (isPortrait) {
-      const p = codexPages[activePageIdx];
-      if (p?.firstVerse != null && p?.lastVerse != null) {
-        return `${bookContent.book.shortName} ${currentChapter}:${p.firstVerse}${p.lastVerse > p.firstVerse ? `–${p.lastVerse}` : ''}`;
-      }
-      return `${bookContent.book.shortName} ${currentChapter}`;
-    }
-    const left = codexPages[clampedSpreadIdx * 2];
-    const right = codexPages[clampedSpreadIdx * 2 + 1];
-    const first = left?.firstVerse ?? right?.firstVerse;
-    const last = right?.lastVerse ?? left?.lastVerse;
-    if (first != null && last != null) {
-      return `${bookContent.book.shortName} ${currentChapter}:${first}${last > first ? `–${last}` : ''}`;
-    }
-    return `${bookContent.book.shortName} ${currentChapter}`;
-  }, [codexPages, clampedSpreadIdx, activePageIdx, isPortrait, bookContent, currentChapter]);
-
-  const codexPositionLabel = isPortrait
-    ? `Page ${Math.min(codexPages.length, activePageIdx + 1)} / ${Math.max(1, codexPages.length)}`
-    : `Spread ${clampedSpreadIdx + 1} / ${spreadCount}`;
-
-  // Comprehensive desktop keyboard navigation
+  // Comprehensive desktop keyboard navigation & shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable;
-
-      // Global Cmd/Ctrl + K for Search
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPickerOpen(false);
         setArchiveOpen(false);
         setSettingsOpen(false);
-        setSearchOpen((v) => !v);
+        setSearchOpen(true);
         return;
       }
 
-      if (isEditable) return;
-      if (searchOpen || archiveOpen || settingsOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (pickerOpen || searchOpen || archiveOpen || settingsOpen) return;
 
-      if (e.key === 'Escape') {
+      const k = e.key;
+      const lower = k.toLowerCase();
+
+      if (k === 'Escape') {
         if (activeSelection) setActiveSelection(null);
-        else if (pickerOpen) setPickerOpen(false);
-        return;
-      }
-
-      if (e.altKey && e.key === 'ArrowLeft' && backStack.length > 0) {
+      } else if (k === '/') {
         e.preventDefault();
-        const last = backStack[backStack.length - 1];
-        setBackStack((prev) => prev.slice(0, -1));
-        navigateTo(last.bookId, last.chapterNumber, last.verseNumber, false);
-        return;
-      }
-
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-      switch (e.key) {
-        case '/':
-          if (!pickerOpen) {
-            e.preventDefault();
-            setSearchOpen(true);
-          }
-          break;
-        case 'g':
-        case 'b':
-          e.preventDefault();
-          setPickerOpen((v) => !v);
-          break;
-        case 'm':
-          e.preventDefault();
-          setPickerOpen(false);
-          updateSettings((s) => ({
-            ...s,
-            readingMode: s.readingMode === 'CODEX' ? 'SCROLL' : 'CODEX',
-          }));
-          break;
-        case 'a':
-          e.preventDefault();
-          setArchiveOpen(true);
-          break;
-        case 't':
-          e.preventDefault();
-          setSettingsOpen(true);
-          break;
-        case '[':
-          if (!pickerOpen) {
-            e.preventDefault();
-            stepChapter(-1);
-          }
-          break;
-        case ']':
-          if (!pickerOpen) {
-            e.preventDefault();
-            stepChapter(1);
-          }
-          break;
-        case 'ArrowRight':
-          if (!pickerOpen) {
-            e.preventDefault();
-            if (settings.readingMode === 'CODEX') handleNextSpread();
-            else stepChapter(1);
-          }
-          break;
-        case 'ArrowLeft':
-          if (!pickerOpen) {
-            e.preventDefault();
-            if (settings.readingMode === 'CODEX') handlePrevSpread();
-            else stepChapter(-1);
-          }
-          break;
-        case 'PageDown':
-          if (!pickerOpen && settings.readingMode === 'CODEX') {
-            e.preventDefault();
-            handleNextSpread();
-          }
-          break;
-        case 'PageUp':
-          if (!pickerOpen && settings.readingMode === 'CODEX') {
-            e.preventDefault();
-            handlePrevSpread();
-          }
-          break;
-        case ' ':
-          if (!pickerOpen && settings.readingMode === 'CODEX') {
-            e.preventDefault();
-            if (e.shiftKey) handlePrevSpread();
-            else handleNextSpread();
-          }
-          break;
-        case '+':
-        case '=':
-          if (!pickerOpen) {
-            e.preventDefault();
-            if (settings.readingMode === 'CODEX') setCodexZoom(settings.codexZoom + 0.15);
-            else stepFontSize(1);
-          }
-          break;
-        case '-':
-          if (!pickerOpen) {
-            e.preventDefault();
-            if (settings.readingMode === 'CODEX') setCodexZoom(settings.codexZoom - 0.15);
-            else stepFontSize(-1);
-          }
-          break;
-        case '0':
-          if (!pickerOpen) {
-            e.preventDefault();
-            if (settings.readingMode === 'CODEX') setCodexZoom(1.0);
-            else updateSettings((s) => ({ ...s, fontSizeSp: 19 }));
-          }
-          break;
+        setSearchOpen(true);
+      } else if (lower === 'b' || lower === 'g') {
+        e.preventDefault();
+        setPickerOpen(true);
+      } else if (lower === 'm') {
+        e.preventDefault();
+        updateSettings((s) => ({
+          ...s,
+          readingMode: s.readingMode === 'PAGINATED' ? 'SCROLL' : 'PAGINATED',
+        }));
+      } else if (lower === 't') {
+        e.preventDefault();
+        setSettingsOpen(true);
+      } else if (lower === 'a') {
+        e.preventDefault();
+        setArchiveOpen(true);
+      } else if (k === '[') {
+        e.preventDefault();
+        stepChapter(-1);
+      } else if (k === ']') {
+        e.preventDefault();
+        stepChapter(1);
+      } else if (k === '+' || k === '=') {
+        e.preventDefault();
+        handleStepFontSize(settings.fontSizeSp + 1);
+      } else if (k === '-') {
+        e.preventDefault();
+        handleStepFontSize(settings.fontSizeSp - 1);
+      } else if (k === '0') {
+        e.preventDefault();
+        handleStepFontSize(19);
+      } else if (
+        k === 'ArrowRight' ||
+        (settings.readingMode === 'PAGINATED' && (k === 'PageDown' || (k === ' ' && !e.shiftKey)))
+      ) {
+        e.preventDefault();
+        if (settings.readingMode === 'PAGINATED') readerNavRef.current?.nextPage();
+        else stepChapter(1);
+      } else if (
+        k === 'ArrowLeft' ||
+        (settings.readingMode === 'PAGINATED' && (k === 'PageUp' || (k === ' ' && e.shiftKey)))
+      ) {
+        e.preventDefault();
+        if (settings.readingMode === 'PAGINATED') readerNavRef.current?.prevPage();
+        else stepChapter(-1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    pickerOpen,
     searchOpen,
     archiveOpen,
     settingsOpen,
     activeSelection,
-    pickerOpen,
-    backStack,
     settings.readingMode,
-    settings.codexZoom,
-    handleNextSpread,
-    handlePrevSpread,
-    stepChapter,
-    navigateTo,
+    settings.fontSizeSp,
     updateSettings,
-    setCodexZoom,
-    stepFontSize,
+    handleStepFontSize,
+    stepChapter,
   ]);
 
-  // Word selection in Scroll Reader
+  // Word selection
   const handleSelectVerseWord = useCallback(
     (verse: number, wordIdx: number) => {
       if (!bookContent) return;
@@ -720,30 +486,13 @@ export function App() {
     setToast(`Copied ${activeSelection.referenceLabel}`);
   }, [activeSelection, settings.copyFormat]);
 
-  const stageMode: StageMode = pickerOpen
-    ? 'CANON'
-    : settings.readingMode === 'CODEX'
-      ? 'CODEX'
-      : 'SCROLL';
-
   return (
     <div className="app-shell">
-      {/* Unified Three.js WebGL Stage (3D Codex / Atmospheric Rag Paper / 3D Canon Shelf) */}
+      {/* Pure Three.js Atmospheric Light & 3D Transition Animation Stage (Zero 3D books/pages) */}
       <ThreeStage
-        mode={stageMode}
         palette={palette}
-        spreadTextures={spreadTextures}
-        bookProgress={bookProgress}
-        books={books}
-        currentBookId={bookContent?.book.id ?? 1}
-        visitedChaptersByBook={archive.visitedChaptersByBook}
-        tiltEnabled={settings.parallaxEnabled}
-        codexZoom={settings.codexZoom}
-        ambientAtmosphere={settings.ambientAtmosphere}
-        pageTurnAnimations={settings.pageTurnAnimations}
-        portraitFocusSide={portraitSide}
-        onCanonHover={setHoveredCanon}
-        onCanonSelect={(book) => setSelectedBookForChapters(book)}
+        atmosphereEnabled={settings.ambientAtmosphere}
+        animationsEnabled={settings.pageTurnAnimations}
         stageRef={stageRef}
       />
 
@@ -753,8 +502,8 @@ export function App() {
           <button
             type="button"
             className="passage-trigger"
-            onClick={() => setPickerOpen((v) => !v)}
-            aria-expanded={pickerOpen}
+            onClick={() => setPickerOpen(true)}
+            title="Books & Chapters (B)"
           >
             <IconBooks size={16} />
             <span>{bookContent?.book.name ?? 'Berean Standard Bible'}</span>
@@ -782,24 +531,18 @@ export function App() {
           <div className="segmented-group" role="group" aria-label="Reading mode">
             <button
               type="button"
-              className={`editorial-btn editorial-btn--compact ${settings.readingMode === 'CODEX' ? 'is-active' : ''}`}
-              onClick={() => {
-                setPickerOpen(false);
-                updateSettings((s) => ({ ...s, readingMode: 'CODEX' }));
-              }}
-              title="3D Open Codex"
+              className={`editorial-btn editorial-btn--compact ${settings.readingMode === 'PAGINATED' ? 'is-active' : ''}`}
+              onClick={() => updateSettings((s) => ({ ...s, readingMode: 'PAGINATED' }))}
+              title="Paginated Pages (M)"
             >
               <IconCodex size={15} />
-              <span>Codex</span>
+              <span>Pages</span>
             </button>
             <button
               type="button"
               className={`editorial-btn editorial-btn--compact ${settings.readingMode === 'SCROLL' ? 'is-active' : ''}`}
-              onClick={() => {
-                setPickerOpen(false);
-                updateSettings((s) => ({ ...s, readingMode: 'SCROLL' }));
-              }}
-              title="Continuous Editorial Scroll"
+              onClick={() => updateSettings((s) => ({ ...s, readingMode: 'SCROLL' }))}
+              title="Continuous Scroll (M)"
             >
               <IconScroll size={15} />
               <span>Scroll</span>
@@ -810,7 +553,7 @@ export function App() {
             type="button"
             className="icon-btn"
             aria-label="Search Scripture"
-            title="Search (/)"
+            title="Search (/ or Ctrl+K)"
             onClick={() => setSearchOpen(true)}
           >
             <IconSearch size={18} />
@@ -820,7 +563,7 @@ export function App() {
             type="button"
             className="icon-btn"
             aria-label="Study Archive"
-            title="Highlights, Notes & Bookmarks"
+            title="Study Archive (A)"
             onClick={() => setArchiveOpen(true)}
           >
             <IconArchive size={18} />
@@ -830,7 +573,7 @@ export function App() {
             type="button"
             className="icon-btn"
             aria-label="Typography and Settings"
-            title="Typography & Settings"
+            title="Typography & Settings (T)"
             onClick={() => setSettingsOpen(true)}
           >
             <IconType size={18} />
@@ -838,67 +581,23 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Workspace */}
+      {/* Main Crisp Editorial Reading Workspace */}
       <main className="stage-main">
         {loading && <div className="loading-banner">Opening Berean Standard Bible…</div>}
 
-        {!loading && pickerOpen && (
-          <BooksPickerPanel
-            books={books}
-            currentBookId={bookContent?.book.id ?? 1}
-            currentChapter={currentChapter}
-            canonOrder={settings.canonOrder}
-            testamentFilter={settings.pickerTestamentFilter}
-            visitedChaptersByBook={archive.visitedChaptersByBook}
-            hoveredCanon={hoveredCanon}
-            selectedBookForChapters={selectedBookForChapters}
-            onSelectBookForChapters={setSelectedBookForChapters}
-            onChangeCanonOrder={(order) => updateSettings((s) => ({ ...s, canonOrder: order }))}
-            onChangeTestamentFilter={(f) => updateSettings((s) => ({ ...s, pickerTestamentFilter: f }))}
-            onSelectPassage={(bId, ch, v) => navigateTo(bId, ch, v, true)}
-            onQuickJump={async (q) => {
-              const parsed = await bibleRepo.parseReference(q);
-              if (parsed) {
-                navigateTo(parsed.book.id, parsed.chapter, parsed.verse, true);
-              } else {
-                setToast(`Could not parse reference “${q}”`);
-              }
-            }}
-            onClose={() => setPickerOpen(false)}
-          />
-        )}
-
-        {!loading && !pickerOpen && bookContent && settings.readingMode === 'CODEX' && (
-          <CodexOverlay
-            bookName={bookContent.book.name}
-            bookShortName={bookContent.book.shortName}
-            chapterNumber={currentChapter}
-            positionLabel={codexPositionLabel}
-            verseRangeLabel={verseRangeLabel}
-            tiltEnabled={settings.parallaxEnabled}
-            codexZoom={settings.codexZoom}
-            onChangeZoom={setCodexZoom}
-            onPanDelta={(dx, dy) => stageRef.current?.panCodexBy(dx, dy)}
-            onPrevSpread={handlePrevSpread}
-            onNextSpread={handleNextSpread}
-            onToggleTilt={() =>
-              updateSettings((s) => ({ ...s, parallaxEnabled: !s.parallaxEnabled }))
-            }
-            onSwitchToScroll={() => updateSettings((s) => ({ ...s, readingMode: 'SCROLL' }))}
-          />
-        )}
-
-        {!loading && !pickerOpen && bookContent && settings.readingMode === 'SCROLL' && (
+        {!loading && bookContent && (
           <ScrollReader
             bookContent={bookContent}
             chapterNumber={currentChapter}
             targetVerse={targetVerse}
-            initialScrollRatio={settings.lastRead.scrollRatio ?? 0}
             scrollNonce={scrollNonce}
+            initialPageIndex={settings.lastRead.spreadIndex ?? 0}
+            initialScrollRatio={settings.lastRead.scrollRatio ?? 0}
             settings={settings}
             palette={palette}
             archive={archive}
             activeSelection={activeSelection}
+            navRef={readerNavRef}
             onSelectVerseWord={handleSelectVerseWord}
             onSelectWholeVerse={handleSelectWholeVerse}
             onClearSelection={() => setActiveSelection(null)}
@@ -933,29 +632,46 @@ export function App() {
             onPrevChapter={() => stepChapter(-1)}
             onNextChapter={() => stepChapter(1)}
             onJumpTo={(bId, ch, v) => navigateTo(bId, ch, v, true)}
-            onScrollProgress={(ratio) => {
-              stageRef.current?.setScrollFactor(ratio);
-              if (scrollSaveTimerRef.current != null) window.clearTimeout(scrollSaveTimerRef.current);
-              scrollSaveTimerRef.current = window.setTimeout(() => {
-                updateReadingPosition({ scrollRatio: Number(ratio.toFixed(3)) });
-              }, 220);
-            }}
-            onAdjustFontSize={stepFontSize}
+            onScrollProgress={(ratio) => stageRef.current?.setScrollFactor(ratio)}
+            onPersistPosition={handlePersistPosition}
+            onPageTurnAnimation={(dir) => stageRef.current?.triggerPageSweep(dir)}
+            onStepFontSize={handleStepFontSize}
           />
         )}
       </main>
 
       {/* Native <dialog> Modals */}
+      <BooksDialog
+        open={pickerOpen}
+        books={books}
+        currentBookId={bookContent?.book.id ?? 1}
+        currentChapter={currentChapter}
+        canonOrder={settings.canonOrder}
+        filterTestament={settings.pickerTestamentFilter}
+        visitedChaptersByBook={archive.visitedChaptersByBook}
+        onChangeFilterTestament={(filter) =>
+          updateSettings((s) => ({ ...s, pickerTestamentFilter: filter }))
+        }
+        onChangeCanonOrder={(order) => updateSettings((s) => ({ ...s, canonOrder: order }))}
+        onSelectPassage={(bId, ch, v) => navigateTo(bId, ch, v, true)}
+        onQuickJump={async (q) => {
+          const parsed = await bibleRepo.parseReference(q);
+          if (parsed) {
+            navigateTo(parsed.book.id, parsed.chapter, parsed.verse, true);
+          } else {
+            setToast(`Could not parse reference “${q}”`);
+          }
+        }}
+        onClose={() => setPickerOpen(false)}
+      />
+
       <SearchDialog
         open={searchOpen}
         currentBookId={bookContent?.book.id ?? 1}
         currentBookShortName={bookContent?.book.shortName ?? 'Book'}
         scope={settings.searchScope}
         onChangeScope={(scope) => updateSettings((s) => ({ ...s, searchScope: scope }))}
-        onOpenResult={(bId, ch, v) => {
-          updateSettings((s) => ({ ...s, readingMode: 'SCROLL' }));
-          navigateTo(bId, ch, v, true);
-        }}
+        onOpenResult={(bId, ch, v) => navigateTo(bId, ch, v, true)}
         onClose={() => setSearchOpen(false)}
       />
 
@@ -963,7 +679,7 @@ export function App() {
         open={archiveOpen}
         archive={archive}
         tab={settings.archiveTab}
-        onChangeTab={(archiveTab) => updateSettings((s) => ({ ...s, archiveTab }))}
+        onChangeTab={(tab) => updateSettings((s) => ({ ...s, archiveTab: tab }))}
         onJumpTo={(bId, ch, v) => navigateTo(bId, ch, v, true)}
         onRemoveHighlight={(id) => {
           const removed = removeHighlight(id);

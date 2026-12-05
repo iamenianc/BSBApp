@@ -15,24 +15,28 @@
           var raw = localStorage.getItem('bsbapp_web_archive_v1');
           if (!raw) return;
           var s = JSON.parse(raw).settings || {};
-          var darkSys = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var darkSys = window.matchMedia('(prefers-color-scheme: dark)').matches;
           var theme = s.followSystemTheme ? (darkSys ? s.preferredDarkTheme : s.preferredLightTheme) : s.theme;
-          var desks = {
-            WARM_CREAM: ['#E6DDD0', false],
-            MUTED_STONE: ['#D9D5CB', false],
-            SAGE_GREEN: ['#D3DDD0', false],
-            SOFT_CHARCOAL: ['#121110', true],
-            DARK_BLUE: ['#0B1017', true],
-            AMOLED_DARK: ['#000000', true],
-            HIGH_CONTRAST_LIGHT: ['#E8E4DA', false],
-            HIGH_CONTRAST_DARK: ['#000000', true]
+          var map = {
+            WARM_CREAM: ['#E6DDD0', '#F6F1E6', 'light'],
+            MUTED_STONE: ['#D9D5CB', '#EBE8E0', 'light'],
+            SAGE_GREEN: ['#D3DDD0', '#E6ECE4', 'light'],
+            SOFT_CHARCOAL: ['#121110', '#1C1B19', 'dark'],
+            DARK_BLUE: ['#0B1017', '#131A24', 'dark'],
+            AMOLED_DARK: ['#000000', '#050505', 'dark'],
+            HIGH_CONTRAST_LIGHT: ['#E8E4DA', '#FAF8F3', 'light'],
+            HIGH_CONTRAST_DARK: ['#000000', '#0A0A0A', 'dark']
           };
-          var hit = desks[theme];
-          if (hit) {
-            document.documentElement.style.colorScheme = hit[1] ? 'dark' : 'light';
-            document.documentElement.style.backgroundColor = hit[0];
+          var entry = map[theme];
+          if (entry) {
+            var r = document.documentElement;
+            r.style.colorScheme = entry[2];
+            r.style.setProperty('--bsb-desk', entry[0]);
+            r.style.setProperty('--bsb-paper', entry[1]);
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute('content', entry[1]);
           }
-        } catch (e) {}
+        } catch (_) {}
       })();
     </script>
   </head>
