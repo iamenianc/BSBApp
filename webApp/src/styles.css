@@ -102,8 +102,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: color-mix(in srgb, var(--bsb-paper) 88%, transparent);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--bsb-paper) 96%, transparent);
   border-bottom: 1px solid var(--bsb-hairline);
 }
 
@@ -450,6 +449,8 @@ body,
   position: relative;
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  will-change: scroll-position;
   touch-action: pan-y;
   padding: 44px 24px 120px;
 }
@@ -457,7 +458,7 @@ body,
 .scroll-reader__column {
   margin: 0 auto;
   padding: 48px 52px;
-  background: color-mix(in srgb, var(--bsb-paper) 92%, transparent);
+  background: var(--bsb-paper);
   border: 1px solid var(--bsb-hairline);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.08);
   user-select: text;
@@ -636,6 +637,10 @@ body,
   margin-top: 3em;
   padding-top: 2.6em;
   border-top: 1px solid var(--bsb-hairline);
+}
+
+.scroll-chapter-section {
+  contain: layout style;
 }
 
 .scroll-chapter-section + .scroll-chapter-section {

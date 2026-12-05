@@ -76,41 +76,6 @@ interface RenderPiece {
 }
 
 const COLUMN_GAP = 56;
-const SCROLL_K_NORMAL = 3.0;
-const SCROLL_K_CHAPTER_EXTRA = 7.5;
-
-function getChapterEndDampIntensity(el: HTMLElement, dir: 1 | -1, stepHintPx = 0): number {
-  const elRect = el.getBoundingClientRect();
-  const vpH = el.clientHeight;
-  if (vpH <= 0) return 0;
-  const zonePx = Math.max(48, Math.min(136, vpH * 0.24));
-  const chapters = el.querySelectorAll<HTMLElement>('.scroll-chapter-section');
-  if (chapters.length <= 1) return 0;
-
-  let maxIntensity = 0;
-  if (dir > 0) {
-    const zoneTop = vpH - zonePx;
-    const lastIdx = chapters.length - 1;
-    for (let i = 0; i < lastIdx; i++) {
-      const endY = chapters[i].getBoundingClientRect().bottom - elRect.top - stepHintPx * 0.5;
-      if (endY >= zoneTop && endY <= vpH) {
-        const t = (endY - zoneTop) / zonePx;
-        const intensity = Math.sin(Math.PI * t);
-        if (intensity > maxIntensity) maxIntensity = intensity;
-      }
-    }
-  } else {
-    for (let i = 1; i < chapters.length; i++) {
-      const seamY = chapters[i].getBoundingClientRect().top - elRect.top + stepHintPx * 0.5;
-      if (seamY >= 0 && seamY <= zonePx) {
-        const t = seamY / zonePx;
-        const intensity = Math.sin(Math.PI * t);
-        if (intensity > maxIntensity) maxIntensity = intensity;
-      }
-    }
-  }
-  return maxIntensity;
-}
 
 function isMobilePortraitViewport(): boolean {
   if (typeof window === 'undefined') return false;
@@ -172,7 +137,7 @@ export function ScrollReader({
   const pagSheenRef = useRef<HTMLDivElement | null>(null);
   const sheetAnimRef = useRef<Animation | null>(null);
   const sheenAnimRef = useRef<Animation | null>(null);
-  const touchFlingRafRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
 
   const fontSizeRef = useRef(settings.fontSizeSp);
   fontSizeRef.current = settings.fontSizeSp;
@@ -572,56 +537,15 @@ export function ScrollReader({
   }, [navRef, goNextPage, goPrevPage]);
 
   // Unified Wheel + Pinch + Horizontal Swipe + Chapter-End Deceleration across the stage
+  // Paginated wheel/swipe/pinch gestures (leave Scroll mode 100% native compositor-threaded)
   useEffect(() => {
-    const el = isPaginated ? pagStageRef.current : scrollerRef.current;
+    if (!isPaginated) return;
+    const el = pagStageRef.current;
     if (!el) return;
 
     let pinchStartDist: number | null = null;
     let pinchStartFont = fontSizeRef.current;
     let swipeStart: { x: number; y: number } | null = null;
-    let touchPan: {
-      startX: number;
-      startY: number;
-      lastY: number;
-      panning: boolean;
-      samples: Array<{ y: number; t: number }>;
-    } | null = null;
-
-    const stopTouchFling = () => {
-      if (touchFlingRafRef.current != null) {
-        cancelAnimationFrame(touchFlingRafRef.current);
-        touchFlingRafRef.current = null;
-      }
-    };
-
-    const startTouchFling = (initialVelocity: number) => {
-      stopTouchFling();
-      let velocity = initialVelocity;
-      let lastTime = performance.now();
-      const step = (now: number) => {
-        const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-        lastTime = now;
-        const speed = Math.abs(velocity);
-        if (speed < 18) {
-          touchFlingRafRef.current = null;
-          return;
-        }
-        const dir: 1 | -1 = velocity > 0 ? 1 : -1;
-        const intensity = getChapterEndDampIntensity(el, dir);
-        const k = SCROLL_K_NORMAL + SCROLL_K_CHAPTER_EXTRA * intensity;
-        const factor = Math.exp(-k * dt);
-        const dist = (velocity / k) * (1 - factor);
-        const prevTop = el.scrollTop;
-        el.scrollTop = prevTop + dist;
-        if (Math.abs(el.scrollTop - prevTop) < 0.25 && Math.abs(dist) > 0.5) {
-          touchFlingRafRef.current = null;
-          return;
-        }
-        velocity *= factor;
-        touchFlingRafRef.current = requestAnimationFrame(step);
-      };
-      touchFlingRafRef.current = requestAnimationFrame(step);
-    };
 
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
@@ -630,34 +554,17 @@ export function ScrollReader({
         onStepFontSize(fontSizeRef.current + delta);
         return;
       }
-      if (isPaginated) {
-        const mag = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-        if (Math.abs(mag) < 16) return;
-        e.preventDefault();
-        const now = performance.now();
-        if (now - wheelCooldownRef.current < 340) return;
-        wheelCooldownRef.current = now;
-        if (mag > 0) goNextPage();
-        else goPrevPage();
-        return;
-      }
-
-      stopTouchFling();
-      if (Math.abs(e.deltaY) >= Math.abs(e.deltaX) && e.deltaY !== 0) {
-        const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? el.clientHeight : 1;
-        const rawDelta = e.deltaY * unit;
-        const dir: 1 | -1 = rawDelta > 0 ? 1 : -1;
-        const intensity = getChapterEndDampIntensity(el, dir, Math.abs(rawDelta));
-        if (intensity > 0.001) {
-          e.preventDefault();
-          const scale = 1 - 0.68 * intensity;
-          el.scrollTop += rawDelta * scale;
-        }
-      }
+      const mag = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(mag) < 16) return;
+      e.preventDefault();
+      const now = performance.now();
+      if (now - wheelCooldownRef.current < 340) return;
+      wheelCooldownRef.current = now;
+      if (mag > 0) goNextPage();
+      else goPrevPage();
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      stopTouchFling();
       if (e.touches.length === 2) {
         pinchStartDist = Math.hypot(
           e.touches[0].clientX - e.touches[1].clientX,
@@ -665,22 +572,9 @@ export function ScrollReader({
         );
         pinchStartFont = fontSizeRef.current;
         swipeStart = null;
-        touchPan = null;
-      } else if (e.touches.length === 1 && isPaginated) {
+      } else if (e.touches.length === 1) {
         pinchStartDist = null;
         swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-        touchPan = null;
-      } else if (e.touches.length === 1 && !isPaginated) {
-        pinchStartDist = null;
-        swipeStart = null;
-        const t = e.touches[0];
-        touchPan = {
-          startX: t.clientX,
-          startY: t.clientY,
-          lastY: t.clientY,
-          panning: false,
-          samples: [{ y: t.clientY, t: performance.now() }],
-        };
       }
     };
 
@@ -693,41 +587,12 @@ export function ScrollReader({
         );
         const ratio = dist / Math.max(10, pinchStartDist);
         onStepFontSize(Math.round(pinchStartFont * ratio));
-        return;
-      }
-      if (e.touches.length === 1 && !isPaginated && touchPan) {
-        if (window.getSelection()?.toString()) {
-          touchPan = null;
-          return;
-        }
-        const t = e.touches[0];
-        const dx = t.clientX - touchPan.startX;
-        const dyTotal = t.clientY - touchPan.startY;
-        if (!touchPan.panning) {
-          if (Math.abs(dyTotal) > 6 && Math.abs(dyTotal) > Math.abs(dx)) {
-            touchPan.panning = true;
-          } else if (Math.abs(dx) > 10) {
-            touchPan = null;
-            return;
-          } else {
-            return;
-          }
-        }
-        if (e.cancelable) e.preventDefault();
-        const dy = touchPan.lastY - t.clientY;
-        touchPan.lastY = t.clientY;
-        el.scrollTop += dy;
-        const now = performance.now();
-        touchPan.samples.push({ y: t.clientY, t: now });
-        while (touchPan.samples.length > 2 && now - touchPan.samples[0].t > 110) {
-          touchPan.samples.shift();
-        }
       }
     };
 
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) pinchStartDist = null;
-      if (isPaginated && e.touches.length === 0 && swipeStart) {
+      if (e.touches.length === 0 && swipeStart) {
         const t = e.changedTouches[0];
         const dx = t.clientX - swipeStart.x;
         const dy = t.clientY - swipeStart.y;
@@ -735,24 +600,6 @@ export function ScrollReader({
         if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.3) {
           if (dx < 0) goNextPage();
           else goPrevPage();
-        }
-        return;
-      }
-      if (!isPaginated && e.touches.length === 0 && touchPan) {
-        const pan = touchPan;
-        touchPan = null;
-        if (pan.panning && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          const now = performance.now();
-          const recent = pan.samples.filter((s) => now - s.t <= 110);
-          if (recent.length >= 2) {
-            const dt = (recent[recent.length - 1].t - recent[0].t) / 1000;
-            if (dt > 0.008) {
-              const velocity = (recent[0].y - recent[recent.length - 1].y) / dt;
-              if (Math.abs(velocity) > 120) {
-                startTouchFling(velocity);
-              }
-            }
-          }
         }
       }
     };
@@ -763,7 +610,6 @@ export function ScrollReader({
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchEnd, { passive: true });
     return () => {
-      stopTouchFling();
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
@@ -833,49 +679,60 @@ export function ScrollReader({
     };
   }, [activeSelection, effectiveLoadedBooks, bookContent, notesByKey]);
 
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current != null) cancelAnimationFrame(scrollRafRef.current);
+      if (scrollSaveTimerRef.current) window.clearTimeout(scrollSaveTimerRef.current);
+    };
+  }, []);
+
   const handleScroll = () => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    checkInfiniteBounds(el);
+    if (scrollRafRef.current != null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollerRef.current;
+      if (!el) return;
+      checkInfiniteBounds(el);
 
-    const elRect = el.getBoundingClientRect();
-    const anchorY = elRect.top + Math.min(110, el.clientHeight * 0.22);
-    const chapters = el.querySelectorAll<HTMLElement>('.scroll-chapter-section');
-    let activeChEl: HTMLElement | null = chapters[0] ?? null;
-    for (const chEl of chapters) {
-      const rect = chEl.getBoundingClientRect();
-      if (rect.top <= anchorY) {
-        activeChEl = chEl;
+      const elRect = el.getBoundingClientRect();
+      const anchorY = elRect.top + Math.min(110, el.clientHeight * 0.22);
+      const chapters = el.querySelectorAll<HTMLElement>('.scroll-chapter-section');
+      let activeChEl: HTMLElement | null = chapters[0] ?? null;
+      for (const chEl of chapters) {
+        const rect = chEl.getBoundingClientRect();
+        if (rect.top <= anchorY) {
+          activeChEl = chEl;
+        } else {
+          break;
+        }
+      }
+
+      let ratio = 0;
+      if (activeChEl) {
+        const chRect = activeChEl.getBoundingClientRect();
+        ratio = Math.max(0, Math.min(1, (anchorY - chRect.top) / Math.max(1, chRect.height)));
+        const bId = Number(activeChEl.dataset.bookId);
+        const chNum = Number(activeChEl.dataset.chapter);
+        if (
+          Number.isFinite(bId) &&
+          Number.isFinite(chNum) &&
+          (lastReportedChapterRef.current.bookId !== bId ||
+            lastReportedChapterRef.current.chapter !== chNum)
+        ) {
+          lastReportedChapterRef.current = { bookId: bId, chapter: chNum };
+          onActiveScrollChapterRef.current(bId, chNum, Number(ratio.toFixed(4)));
+        }
       } else {
-        break;
+        const max = Math.max(1, el.scrollHeight - el.clientHeight);
+        ratio = Math.max(0, Math.min(1, el.scrollTop / max));
       }
-    }
 
-    let ratio = 0;
-    if (activeChEl) {
-      const chRect = activeChEl.getBoundingClientRect();
-      ratio = Math.max(0, Math.min(1, (anchorY - chRect.top) / Math.max(1, chRect.height)));
-      const bId = Number(activeChEl.dataset.bookId);
-      const chNum = Number(activeChEl.dataset.chapter);
-      if (
-        Number.isFinite(bId) &&
-        Number.isFinite(chNum) &&
-        (lastReportedChapterRef.current.bookId !== bId ||
-          lastReportedChapterRef.current.chapter !== chNum)
-      ) {
-        lastReportedChapterRef.current = { bookId: bId, chapter: chNum };
-        onActiveScrollChapterRef.current(bId, chNum, Number(ratio.toFixed(4)));
-      }
-    } else {
-      const max = Math.max(1, el.scrollHeight - el.clientHeight);
-      ratio = Math.max(0, Math.min(1, el.scrollTop / max));
-    }
-
-    onScrollProgress(ratio);
-    if (scrollSaveTimerRef.current) window.clearTimeout(scrollSaveTimerRef.current);
-    scrollSaveTimerRef.current = window.setTimeout(() => {
-      onPersistPosition(0, Number(ratio.toFixed(4)));
-    }, 220);
+      onScrollProgress(ratio);
+      if (scrollSaveTimerRef.current) window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = window.setTimeout(() => {
+        onPersistPosition(0, Number(ratio.toFixed(4)));
+      }, 300);
+    });
   };
 
   const renderBlockContent = (block: BlockEntity, bc: BookContent = bookContent) => {
