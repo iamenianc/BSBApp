@@ -26,3 +26,4 @@
 - **Deploy (Android):** Run `./gradlew deployReleaseApk` when finishing a body of work to copy `BSBApp.apk` to Google Drive (`G:\My Drive\myApps`).
 - **Deploy (Web App):** Web app deployment is always to `https://bible.mybuggy.dev` (built from `webApp/` via `npm run build` and deployed via `.github/workflows/deploy-web.yml`).
 - **Device & UI verification:** Use `android-cli` (`android`) for emulator control, APK installation, and UI/layout inspection; target the `galaxyflip` emulator by default.
+- **Session naming:** Rename the current conversation session (via `ConversationService/UpdateConversation` using the `conversations` skill) to reflect the latest completed job.

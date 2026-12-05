@@ -12,6 +12,7 @@ interface ThreeStageProps {
   palette: BsbPalette;
   atmosphereEnabled: boolean;
   animationsEnabled: boolean;
+  parallaxEnabled: boolean;
   stageRef?: React.MutableRefObject<ThreeStageHandle | null>;
 }
 
@@ -19,15 +20,23 @@ export function ThreeStage({
   palette,
   atmosphereEnabled,
   animationsEnabled,
+  parallaxEnabled,
   stageRef,
 }: ThreeStageProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const bgContainerRef = useRef<HTMLDivElement | null>(null);
+  const fxContainerRef = useRef<HTMLDivElement | null>(null);
   const stageInstanceRef = useRef<AmbientStage | null>(null);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const stage = new AmbientStage(el, palette);
+    const bgEl = bgContainerRef.current;
+    const fxEl = fxContainerRef.current;
+    if (!bgEl || !fxEl) return;
+
+    const stage = new AmbientStage(bgEl, fxEl, palette, {
+      atmosphereEnabled,
+      animationsEnabled,
+      parallaxEnabled,
+    });
     stageInstanceRef.current = stage;
 
     if (stageRef) {
@@ -59,5 +68,14 @@ export function ThreeStage({
     stageInstanceRef.current?.setAnimationsEnabled(animationsEnabled);
   }, [animationsEnabled]);
 
-  return <div ref={containerRef} className="three-stage" aria-hidden="true" />;
+  useEffect(() => {
+    stageInstanceRef.current?.setParallaxEnabled(parallaxEnabled);
+  }, [parallaxEnabled]);
+
+  return (
+    <>
+      <div ref={bgContainerRef} className="three-stage" aria-hidden="true" />
+      <div ref={fxContainerRef} className="three-stage-fx" aria-hidden="true" />
+    </>
+  );
 }

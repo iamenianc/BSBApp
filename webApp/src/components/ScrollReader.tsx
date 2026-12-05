@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { bibleRepo } from '../data/bibleRepository';
 import {
   type ActiveTextSelection,
@@ -29,6 +29,11 @@ interface ScrollReaderProps {
   chapterNumber: number;
   targetVerse: number | null;
   scrollNonce: number;
+  landingEdge: 'restore' | 'start' | 'end';
+  chapterEnterDir: 1 | -1 | 0;
+  chapterAnimNonce: number;
+  hasPrevChapter: boolean;
+  hasNextChapter: boolean;
   initialPageIndex: number;
   initialScrollRatio: number;
   settings: ReaderSettings;
@@ -67,11 +72,25 @@ interface RenderPiece {
 
 const COLUMN_GAP = 56;
 
+function isMobilePortraitViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  const portrait =
+    window.matchMedia('(orientation: portrait)').matches || window.innerHeight > window.innerWidth;
+  if (!portrait) return false;
+  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  return coarse ? window.innerWidth <= 900 : window.innerWidth <= 640;
+}
+
 export function ScrollReader({
   bookContent,
   chapterNumber,
   targetVerse,
   scrollNonce,
+  landingEdge,
+  chapterEnterDir,
+  chapterAnimNonce,
+  hasPrevChapter,
+  hasNextChapter,
   initialPageIndex,
   initialScrollRatio,
   settings,
@@ -97,8 +116,14 @@ export function ScrollReader({
 }: ScrollReaderProps) {
   const isPaginated = settings.readingMode === 'PAGINATED';
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const scrollColRef = useRef<HTMLElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const pagStageRef = useRef<HTMLDivElement | null>(null);
   const pagViewportRef = useRef<HTMLDivElement | null>(null);
   const pagFlowRef = useRef<HTMLDivElement | null>(null);
+  const pagSheenRef = useRef<HTMLDivElement | null>(null);
+  const sheetAnimRef = useRef<Animation | null>(null);
+  const sheenAnimRef = useRef<Animation | null>(null);
 
   const fontSizeRef = useRef(settings.fontSizeSp);
   fontSizeRef.current = settings.fontSizeSp;
@@ -112,32 +137,72 @@ export function ScrollReader({
   // Paginated layout state
   const [pageIndex, setPageIndex] = useState(initialPageIndex);
   const [pageCount, setPageCount] = useState(1);
-  const [viewportW, setViewportW] = useState(900);
-  const [isTwoCol, setIsTwoCol] = useState(() => window.innerWidth >= 960);
+  const [colWidth, setColWidth] = useState(420);
+  const [colGap, setColGap] = useState(COLUMN_GAP);
+  const [pageStep, setPageStep] = useState(900 + COLUMN_GAP);
+  const [isTwoCol, setIsTwoCol] = useState(() => !isMobilePortraitViewport());
+
+  const pageIndexRef = useRef(pageIndex);
+  pageIndexRef.current = pageIndex;
+  const pageCountRef = useRef(pageCount);
+  pageCountRef.current = pageCount;
 
   const wheelCooldownRef = useRef(0);
   const scrollSaveTimerRef = useRef<number | null>(null);
   const restoredScrollKeyRef = useRef('');
+  const pendingLandingRef = useRef<{ key: string; edge: 'restore' | 'start' | 'end' } | null>(null);
 
   useEffect(() => {
     setHighlightStyle(settings.lastHighlightStyle);
   }, [settings.lastHighlightStyle]);
 
+  const computePaginationMetrics = useCallback(() => {
+    const vp = pagViewportRef.current;
+    const flow = pagFlowRef.current;
+    if (!vp || !flow) return null;
+    const rawW = vp.clientWidth;
+    if (rawW <= 0) return null;
+    const twoCol = !isMobilePortraitViewport();
+    const gap = rawW < 640 ? 28 : COLUMN_GAP;
+    const cw = twoCol ? Math.max(120, Math.floor((rawW - gap) / 2)) : rawW;
+    const spanW = twoCol ? cw * 2 + gap : cw;
+    const step = spanW + gap;
+    // Measure actual multi-column flow width using exact integer column span
+    flow.style.width = `${spanW}px`;
+    flow.style.columnWidth = `${cw}px`;
+    flow.style.columnGap = `${gap}px`;
+    const total = Math.max(1, Math.ceil((flow.scrollWidth + gap - 2) / step));
+    return { cw, gap, spanW, step, twoCol, total };
+  }, []);
+
   // Measure Paginated viewport & total pages
   const measurePagination = useCallback(() => {
     if (!isPaginated) return;
-    const vp = pagViewportRef.current;
-    const flow = pagFlowRef.current;
-    if (!vp || !flow) return;
-    const w = vp.clientWidth;
-    if (w <= 0) return;
-    setViewportW(w);
-    setIsTwoCol(window.innerWidth >= 960);
-    const step = w + COLUMN_GAP;
-    const total = Math.max(1, Math.round((flow.scrollWidth + COLUMN_GAP) / step));
-    setPageCount(total);
-    setPageIndex((cur) => Math.max(0, Math.min(cur, total - 1)));
-  }, [isPaginated]);
+    const metrics = computePaginationMetrics();
+    if (!metrics) return;
+    setIsTwoCol(metrics.twoCol);
+    setColWidth(metrics.cw);
+    setColGap(metrics.gap);
+    setPageStep(metrics.step);
+    setPageCount(metrics.total);
+    pageCountRef.current = metrics.total;
+
+    // Resolve deferred 'end' landing once fonts/metrics finish settling
+    const chapterKey = `${bookContent.book.id}:${chapterNumber}:${scrollNonce}`;
+    if (pendingLandingRef.current?.key === chapterKey && pendingLandingRef.current.edge === 'end') {
+      const last = Math.max(0, metrics.total - 1);
+      const flow = pagFlowRef.current;
+      if (flow) flow.style.transition = 'none';
+      setPageIndex(last);
+      pageIndexRef.current = last;
+      onPersistPosition(last, 1);
+      requestAnimationFrame(() => {
+        if (pagFlowRef.current) pagFlowRef.current.style.transition = '';
+      });
+    } else {
+      setPageIndex((cur) => Math.max(0, Math.min(cur, metrics.total - 1)));
+    }
+  }, [isPaginated, computePaginationMetrics, bookContent.book.id, chapterNumber, scrollNonce, onPersistPosition]);
 
   useEffect(() => {
     if (!isPaginated) return;
@@ -146,7 +211,12 @@ export function ScrollReader({
     const ro = new ResizeObserver(() => measurePagination());
     ro.observe(vp);
     const raf = requestAnimationFrame(measurePagination);
-    document.fonts.ready.then(() => requestAnimationFrame(measurePagination));
+    document.fonts.ready.then(() => {
+      requestAnimationFrame(() => {
+        measurePagination();
+        pendingLandingRef.current = null;
+      });
+    });
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
@@ -165,33 +235,159 @@ export function ScrollReader({
     settings.justifyText,
   ]);
 
-  // Jump to target verse or restored pageIndex when chapter/nonce changes
-  useEffect(() => {
-    if (isPaginated) {
-      if (targetVerse && targetVerse > 1) {
-        requestAnimationFrame(() => {
-          const vp = pagViewportRef.current;
-          const flow = pagFlowRef.current;
-          if (!vp || !flow) return;
-          const el = flow.querySelector(`[data-verse="${targetVerse}"]`) as HTMLElement | null;
-          if (el) {
-            const step = vp.clientWidth + COLUMN_GAP;
-            const targetPg = Math.max(0, Math.floor(el.offsetLeft / Math.max(1, step)));
-            setPageIndex(targetPg);
-          } else {
-            setPageIndex(0);
-          }
-        });
-      } else {
-        setPageIndex(Math.max(0, initialPageIndex));
+  const triggerTurn3D = useCallback(
+    (dir: 1 | -1, kind: 'page' | 'chapter') => {
+      if (!settings.pageTurnAnimations) return;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+      const target = isPaginated ? sheetRef.current : scrollColRef.current;
+      if (target && typeof target.animate === 'function') {
+        sheetAnimRef.current?.cancel();
+        if (kind === 'page') {
+          const tilt = -dir * 8.5;
+          const shiftX = -dir * 12;
+          const anim = target.animate(
+            [
+              { transform: 'perspective(1500px) rotateY(0deg) translate3d(0, 0, 0) scale(1)' },
+              {
+                transform: `perspective(1500px) rotateY(${tilt}deg) translate3d(${shiftX}px, 0, -28px) scale(0.99)`,
+                offset: 0.34,
+              },
+              { transform: 'perspective(1500px) rotateY(0deg) translate3d(0, 0, 0) scale(1)' },
+            ],
+            {
+              duration: 360,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            },
+          );
+          sheetAnimRef.current = anim;
+          anim.onfinish = () => {
+            if (sheetAnimRef.current === anim) sheetAnimRef.current = null;
+          };
+          anim.oncancel = () => {
+            if (sheetAnimRef.current === anim) sheetAnimRef.current = null;
+          };
+        } else {
+          const startX = dir * 68;
+          const startRot = -dir * 13;
+          const anim = target.animate(
+            [
+              {
+                opacity: 0.35,
+                transform: `perspective(1500px) translate3d(${startX}px, 0, -90px) rotateY(${startRot}deg) scale(0.97)`,
+              },
+              {
+                opacity: 1,
+                transform: 'perspective(1500px) translate3d(0, 0, 0) rotateY(0deg) scale(1)',
+              },
+            ],
+            {
+              duration: 420,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            },
+          );
+          sheetAnimRef.current = anim;
+          anim.onfinish = () => {
+            if (sheetAnimRef.current === anim) sheetAnimRef.current = null;
+          };
+          anim.oncancel = () => {
+            if (sheetAnimRef.current === anim) sheetAnimRef.current = null;
+          };
+        }
       }
-      return;
+
+      const sheen = pagSheenRef.current;
+      if (isPaginated && sheen && typeof sheen.animate === 'function') {
+        sheenAnimRef.current?.cancel();
+        const fromX = dir > 0 ? '95%' : '-95%';
+        const toX = dir > 0 ? '-95%' : '95%';
+        const anim = sheen.animate(
+          [
+            { opacity: 0, transform: `translate3d(${fromX}, 0, 0)` },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)', offset: 0.35 },
+            { opacity: 0, transform: `translate3d(${toX}, 0, 0)` },
+          ],
+          {
+            duration: kind === 'chapter' ? 420 : 340,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          },
+        );
+        sheenAnimRef.current = anim;
+        anim.onfinish = () => {
+          if (sheenAnimRef.current === anim) sheenAnimRef.current = null;
+        };
+        anim.oncancel = () => {
+          if (sheenAnimRef.current === anim) sheenAnimRef.current = null;
+        };
+      }
+    },
+    [isPaginated, settings.pageTurnAnimations],
+  );
+
+  // Trigger directional 3D entrance animation only on explicit chapter/book navigation
+  useLayoutEffect(() => {
+    if (chapterAnimNonce === 0 || chapterEnterDir === 0) return;
+    triggerTurn3D(chapterEnterDir, 'chapter');
+  }, [chapterAnimNonce, chapterEnterDir, triggerTurn3D]);
+
+  // Synchronously position before paint on chapter/mode/target changes so there is zero backward slide
+  useLayoutEffect(() => {
+    const chapterKey = `${bookContent.book.id}:${chapterNumber}:${scrollNonce}`;
+
+    if (isPaginated) {
+      const flow = pagFlowRef.current;
+      if (flow) flow.style.transition = 'none';
+      pendingLandingRef.current = { key: chapterKey, edge: landingEdge };
+
+      const metrics = computePaginationMetrics();
+      const total = metrics?.total ?? pageCountRef.current;
+      const step = metrics?.step ?? pageStep;
+      if (metrics) {
+        setIsTwoCol(metrics.twoCol);
+        setColWidth(metrics.cw);
+        setColGap(metrics.gap);
+        setPageStep(metrics.step);
+        setPageCount(total);
+        pageCountRef.current = total;
+      }
+
+      if (targetVerse && targetVerse > 1) {
+        const el = flow?.querySelector(`[data-verse="${targetVerse}"]`) as HTMLElement | null;
+        const targetPg = el ? Math.max(0, Math.min(total - 1, Math.floor(el.offsetLeft / Math.max(1, step)))) : 0;
+        setPageIndex(targetPg);
+        pageIndexRef.current = targetPg;
+        pendingLandingRef.current = null;
+      } else if (landingEdge === 'end') {
+        const last = Math.max(0, total - 1);
+        setPageIndex(last);
+        pageIndexRef.current = last;
+        onPersistPosition(last, 1);
+      } else if (landingEdge === 'restore') {
+        const clamped = Math.max(0, Math.min(total - 1, initialPageIndex));
+        setPageIndex(clamped);
+        pageIndexRef.current = clamped;
+        pendingLandingRef.current = null;
+      } else {
+        setPageIndex(0);
+        pageIndexRef.current = 0;
+        pendingLandingRef.current = null;
+      }
+
+      let r2 = 0;
+      const r1 = requestAnimationFrame(() => {
+        r2 = requestAnimationFrame(() => {
+          if (pagFlowRef.current) pagFlowRef.current.style.transition = '';
+        });
+      });
+      return () => {
+        cancelAnimationFrame(r1);
+        if (r2) cancelAnimationFrame(r2);
+      };
     }
 
     // Scroll mode restore or jump to verse
     const el = scrollerRef.current;
     if (!el) return;
-    const chapterKey = `${bookContent.book.id}:${chapterNumber}:${scrollNonce}`;
     if (targetVerse && targetVerse > 1) {
       const targetEl = el.querySelector(`[data-verse="${targetVerse}"]`);
       if (targetEl) {
@@ -200,7 +396,7 @@ export function ScrollReader({
         return;
       }
     }
-    if (restoredScrollKeyRef.current !== chapterKey && initialScrollRatio > 0.01) {
+    if (landingEdge === 'restore' && restoredScrollKeyRef.current !== chapterKey && initialScrollRatio > 0.01) {
       requestAnimationFrame(() => {
         const max = Math.max(0, el.scrollHeight - el.clientHeight);
         el.scrollTo({ top: max * initialScrollRatio, behavior: 'auto' });
@@ -213,36 +409,44 @@ export function ScrollReader({
   }, [bookContent.book.id, chapterNumber, targetVerse, scrollNonce, isPaginated]);
 
   const goNextPage = useCallback(() => {
+    pendingLandingRef.current = null;
     if (!isPaginated) {
-      onNextChapter();
+      if (hasNextChapter) onNextChapter();
       return;
     }
-    if (pageIndex + 1 < pageCount) {
-      const next = pageIndex + 1;
+    const cur = pageIndexRef.current;
+    const total = pageCountRef.current;
+    if (cur + 1 < total) {
+      const next = cur + 1;
+      pageIndexRef.current = next;
       setPageIndex(next);
+      triggerTurn3D(1, 'page');
       onPageTurnAnimation(1);
-      onPersistPosition(next, next / Math.max(1, pageCount - 1));
-    } else {
-      onPageTurnAnimation(1);
+      onPersistPosition(next, next / Math.max(1, total - 1));
+    } else if (hasNextChapter) {
       onNextChapter();
     }
-  }, [isPaginated, pageIndex, pageCount, onPageTurnAnimation, onPersistPosition, onNextChapter]);
+  }, [isPaginated, hasNextChapter, triggerTurn3D, onPageTurnAnimation, onPersistPosition, onNextChapter]);
 
   const goPrevPage = useCallback(() => {
+    pendingLandingRef.current = null;
     if (!isPaginated) {
-      onPrevChapter();
+      if (hasPrevChapter) onPrevChapter();
       return;
     }
-    if (pageIndex > 0) {
-      const prev = pageIndex - 1;
+    const cur = pageIndexRef.current;
+    const total = pageCountRef.current;
+    if (cur > 0) {
+      const prev = cur - 1;
+      pageIndexRef.current = prev;
       setPageIndex(prev);
+      triggerTurn3D(-1, 'page');
       onPageTurnAnimation(-1);
-      onPersistPosition(prev, prev / Math.max(1, pageCount - 1));
-    } else {
-      onPageTurnAnimation(-1);
+      onPersistPosition(prev, prev / Math.max(1, total - 1));
+    } else if (hasPrevChapter) {
       onPrevChapter();
     }
-  }, [isPaginated, pageIndex, pageCount, onPageTurnAnimation, onPersistPosition, onPrevChapter]);
+  }, [isPaginated, hasPrevChapter, triggerTurn3D, onPageTurnAnimation, onPersistPosition, onPrevChapter]);
 
   useEffect(() => {
     if (navRef) {
@@ -253,9 +457,9 @@ export function ScrollReader({
     };
   }, [navRef, goNextPage, goPrevPage]);
 
-  // Unified Wheel + Pinch + Horizontal Swipe handler for both Paginated and Scroll modes
+  // Unified Wheel + Pinch + Horizontal Swipe handler across the whole stage
   useEffect(() => {
-    const el = isPaginated ? pagViewportRef.current : scrollerRef.current;
+    const el = isPaginated ? pagStageRef.current : scrollerRef.current;
     if (!el) return;
 
     let pinchStartDist: number | null = null;
@@ -662,17 +866,19 @@ export function ScrollReader({
       )
     : false;
 
-  const colWidth = isTwoCol ? Math.max(240, (viewportW - COLUMN_GAP) / 2) : viewportW;
-  const translateX = pageIndex * (viewportW + COLUMN_GAP);
+  const translateX = pageIndex * pageStep;
+  const atBibleStart = pageIndex === 0 && !hasPrevChapter;
+  const atBibleEnd = pageIndex >= pageCount - 1 && !hasNextChapter;
 
   return (
     <>
       {isPaginated ? (
-        <div className="paginated-stage">
+        <div ref={pagStageRef} className="paginated-stage">
           <button
             type="button"
             className="page-edge page-edge--left"
             aria-label="Previous page"
+            disabled={atBibleStart}
             onClick={goPrevPage}
           >
             <span className="page-edge__hint">
@@ -681,6 +887,7 @@ export function ScrollReader({
           </button>
 
           <div
+            ref={sheetRef}
             className="paginated-sheet"
             style={{
               maxWidth: isTwoCol ? `${Math.round(1180 - settings.marginScale * 100)}px` : '680px',
@@ -698,18 +905,20 @@ export function ScrollReader({
             <div ref={pagViewportRef} className="paginated-viewport">
               <div
                 ref={pagFlowRef}
-                className="paginated-flow"
+                className={`paginated-flow ${!settings.pageTurnAnimations ? 'is-instant' : ''}`}
                 style={{
                   fontSize: `${settings.fontSizeSp}px`,
                   lineHeight: settings.lineHeightMultiplier,
+                  width: `${isTwoCol ? colWidth * 2 + colGap : colWidth}px`,
                   columnWidth: `${colWidth}px`,
-                  columnGap: `${COLUMN_GAP}px`,
+                  columnGap: `${colGap}px`,
                   transform: `translate3d(-${translateX}px, 0, 0)`,
                 }}
               >
                 {scriptureBody}
               </div>
               {isTwoCol && <div className="paginated-center-rule" aria-hidden="true" />}
+              <div ref={pagSheenRef} className="paginated-turn-sheen" aria-hidden="true" />
             </div>
 
             <footer className="paginated-sheet__footer">
@@ -717,6 +926,7 @@ export function ScrollReader({
                 type="button"
                 className="editorial-btn editorial-btn--compact"
                 onClick={goPrevPage}
+                disabled={atBibleStart}
                 aria-label="Previous page"
               >
                 <IconChevronLeft size={14} />
@@ -731,6 +941,7 @@ export function ScrollReader({
                 type="button"
                 className="editorial-btn editorial-btn--compact"
                 onClick={goNextPage}
+                disabled={atBibleEnd}
                 aria-label="Next page"
               >
                 <IconChevronRight size={14} />
@@ -742,6 +953,7 @@ export function ScrollReader({
             type="button"
             className="page-edge page-edge--right"
             aria-label="Next page"
+            disabled={atBibleEnd}
             onClick={goNextPage}
           >
             <span className="page-edge__hint">
@@ -752,6 +964,7 @@ export function ScrollReader({
       ) : (
         <div ref={scrollerRef} className="scroll-reader" onScroll={handleScroll}>
           <article
+            ref={scrollColRef}
             className="scroll-reader__column"
             style={{
               maxWidth: `${Math.max(460, maxColWidthPx)}px`,
@@ -762,14 +975,24 @@ export function ScrollReader({
             {scriptureBody}
 
             <footer className="chapter-footer-nav">
-              <button type="button" className="editorial-btn" onClick={onPrevChapter}>
+              <button
+                type="button"
+                className="editorial-btn"
+                disabled={!hasPrevChapter}
+                onClick={onPrevChapter}
+              >
                 <IconChevronLeft size={16} />
                 <span>Previous</span>
               </button>
               <span className="chapter-footer-nav__label">
                 {bookContent.book.shortName} {chapterNumber} / {bookContent.book.chapterCount}
               </span>
-              <button type="button" className="editorial-btn" onClick={onNextChapter}>
+              <button
+                type="button"
+                className="editorial-btn"
+                disabled={!hasNextChapter}
+                onClick={onNextChapter}
+              >
                 <span>Next</span>
                 <IconChevronRight size={16} />
               </button>

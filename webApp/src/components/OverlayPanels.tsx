@@ -14,6 +14,20 @@ import type {
 import { FONT_LIST, THEME_LIST } from '../theme/palettes';
 import { IconClose } from './Icons';
 
+function useMediaMatches(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia(query).matches : false,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    setMatches(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setMatches(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
 /* ---------------- Native Modal Dialog Wrapper (Modern Web Guidance) ---------------- */
 
 interface ModalDialogProps {
@@ -176,6 +190,11 @@ export function BooksDialog({
           <button
             type="button"
             className="editorial-btn editorial-btn--compact"
+            title={
+              canonOrder === 'PROTESTANT'
+                ? 'Using Protestant 66-book order — click for Tanakh order'
+                : 'Using Jewish Tanakh order — click for Protestant order'
+            }
             onClick={() =>
               onChangeCanonOrder(canonOrder === 'PROTESTANT' ? 'TANAKH' : 'PROTESTANT')
             }
@@ -295,7 +314,15 @@ export function SearchDialog({
           type="search"
           className="editorial-input"
           autoFocus
-          placeholder='Search words or "exact phrases" across all 66 books…'
+          placeholder={
+          scope === 'CURRENT_BOOK'
+            ? `Search words or "exact phrases" in ${currentBookShortName}…`
+            : scope === 'OT'
+              ? 'Search words or "exact phrases" in the Old Testament…'
+              : scope === 'NT'
+                ? 'Search words or "exact phrases" in the New Testament…'
+                : 'Search words or "exact phrases" across all 66 books…'
+        }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -325,7 +352,13 @@ export function SearchDialog({
           ? 'Searching…'
           : query.trim().length >= 2
             ? `${results.length}${results.length === 120 ? '+' : ''} matching verses`
-            : 'Type at least 2 characters to search the offline BSB corpus.'}
+            : scope === 'CURRENT_BOOK'
+              ? `Type at least 2 characters to search ${currentBookShortName} offline.`
+              : scope === 'OT'
+                ? 'Type at least 2 characters to search the Old Testament offline.'
+                : scope === 'NT'
+                  ? 'Type at least 2 characters to search the New Testament offline.'
+                  : 'Type at least 2 characters to search the offline BSB corpus.'}
       </div>
 
       <div className="search-results">
@@ -371,6 +404,9 @@ export function ArchiveDialog({
   onRemoveNote,
   onClose,
 }: ArchiveDialogProps) {
+  const isTouch = useMediaMatches('(pointer: coarse)');
+  const selectWordVerb = isTouch ? 'Tap' : 'Click';
+
   return (
     <ModalDialog open={open} title="Study Archive" onClose={onClose} wide>
       <div className="segmented-group archive-tabs" role="tablist">
@@ -398,7 +434,9 @@ export function ArchiveDialog({
       <div className="archive-list">
         {tab === 'HIGHLIGHTS' &&
           (archive.highlights.length === 0 ? (
-            <p className="empty-state">No highlights yet. Click any word while reading to highlight.</p>
+            <p className="empty-state">
+              No highlights yet. {selectWordVerb} any word while reading to highlight.
+            </p>
           ) : (
             [...archive.highlights].reverse().map((hl) => (
               <div key={hl.id} className="archive-row">
@@ -429,7 +467,9 @@ export function ArchiveDialog({
 
         {tab === 'NOTES' &&
           (archive.notes.length === 0 ? (
-            <p className="empty-state">No margin notes yet.</p>
+            <p className="empty-state">
+              No margin notes yet. {selectWordVerb} any word and choose Note to write one.
+            </p>
           ) : (
             [...archive.notes].reverse().map((n) => (
               <div key={n.verseId} className="archive-row">
@@ -459,7 +499,9 @@ export function ArchiveDialog({
 
         {tab === 'BOOKMARKS' &&
           (archive.bookmarks.length === 0 ? (
-            <p className="empty-state">No bookmarks saved yet.</p>
+            <p className="empty-state">
+              No bookmarks saved yet. {selectWordVerb} any word and choose Bookmark to save a verse.
+            </p>
           ) : (
             [...archive.bookmarks].reverse().map((b) => (
               <div key={b.verseId} className="archive-row">
@@ -524,6 +566,10 @@ export function DisplaySettingsDialog({
   onImportJson,
   onClose,
 }: DisplaySettingsDialogProps) {
+  const isPaginated = settings.readingMode === 'PAGINATED';
+  const isTouch = useMediaMatches('(pointer: coarse)');
+  const reducedMotion = useMediaMatches('(prefers-reduced-motion: reduce)');
+
   return (
     <ModalDialog open={open} title="Typography & Settings" onClose={onClose} wide>
       <div className="settings-section">
@@ -602,7 +648,9 @@ export function DisplaySettingsDialog({
         </label>
 
         <label className="slider-row">
-          <span>Page Margins ({Math.round(settings.marginScale * 100)}%)</span>
+          <span>
+            {isPaginated ? 'Page Margins' : 'Column Margins'} ({Math.round(settings.marginScale * 100)}%)
+          </span>
           <input
             type="range"
             min={0.2}
@@ -648,7 +696,7 @@ export function DisplaySettingsDialog({
             checked={settings.justifyText}
             onChange={(e) => onUpdate((s) => ({ ...s, justifyText: e.target.checked }))}
           />
-          <span>Justify prose columns</span>
+          <span>{isPaginated ? 'Justify prose columns' : 'Justify prose paragraphs'}</span>
         </label>
 
         <label className="toggle-row">
@@ -666,7 +714,11 @@ export function DisplaySettingsDialog({
             checked={settings.pageTurnAnimations}
             onChange={(e) => onUpdate((s) => ({ ...s, pageTurnAnimations: e.target.checked }))}
           />
-          <span>3D transition animations (page sweep &amp; chapter ripple)</span>
+          <span>
+            {isPaginated
+              ? '3D transition animations (page turn, sweep & chapter ripple)'
+              : '3D transition animations (chapter turn, sweep & ripple)'}
+          </span>
         </label>
 
         <label className="toggle-row">
@@ -677,6 +729,25 @@ export function DisplaySettingsDialog({
           />
           <span>Ambient rag-paper light &amp; subtle atmosphere</span>
         </label>
+
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={settings.parallaxEnabled}
+            onChange={(e) => onUpdate((s) => ({ ...s, parallaxEnabled: e.target.checked }))}
+          />
+          <span>
+            {isTouch
+              ? '3D depth parallax on scroll & motion'
+              : '3D depth parallax with pointer & scroll'}
+          </span>
+        </label>
+
+        {reducedMotion && (
+          <p className="settings-note">
+            Your system’s Reduced Motion preference is active, so 3D motion and parallax are paused.
+          </p>
+        )}
       </div>
 
       <div className="settings-section">
@@ -728,12 +799,37 @@ export function DisplaySettingsDialog({
       </div>
 
       <div className="settings-section">
-        <h2 className="settings-label">Controls &amp; Shortcuts</h2>
-        <p className="shortcuts-hint">
-          <code>←</code> / <code>→</code> or <code>Space</code> pages · <code>[</code> / <code>]</code> chapters ·{' '}
-          <code>+</code> / <code>-</code> / <code>0</code> text size · <code>/</code> or <code>Ctrl+K</code> search ·{' '}
-          <code>B</code> books · <code>M</code> mode · <code>T</code> settings · Pinch &amp; swipe on touch.
-        </p>
+        <h2 className="settings-label">
+          {isTouch
+            ? isPaginated
+              ? 'Touch Controls (Pages)'
+              : 'Touch Controls (Scroll)'
+            : isPaginated
+              ? 'Controls & Shortcuts (Pages)'
+              : 'Controls & Shortcuts (Scroll)'}
+        </h2>
+        {isTouch ? (
+          <p className="shortcuts-hint">
+            {isPaginated
+              ? 'Swipe left or right (or tap page edges) to turn pages · Pinch to resize text · Tap any word to highlight, note, bookmark, or copy.'
+              : 'Scroll vertically to read · Use Previous / Next at the end of a chapter · Pinch to resize text · Tap any word to highlight, note, bookmark, or copy.'}
+          </p>
+        ) : isPaginated ? (
+          <p className="shortcuts-hint">
+            <code>←</code> / <code>→</code>, <code>Space</code>, or wheel turns pages ·{' '}
+            <code>[</code> / <code>]</code> chapters · <code>+</code> / <code>-</code> /{' '}
+            <code>0</code> text size · <code>/</code> or <code>Ctrl+K</code> search ·{' '}
+            <code>B</code> books · <code>A</code> archive · <code>M</code> switch to Scroll ·{' '}
+            <code>T</code> settings.
+          </p>
+        ) : (
+          <p className="shortcuts-hint">
+            Scroll vertically to read · <code>←</code> / <code>→</code> or <code>[</code> /{' '}
+            <code>]</code> steps chapters · <code>+</code> / <code>-</code> / <code>0</code> text
+            size · <code>/</code> or <code>Ctrl+K</code> search · <code>B</code> books ·{' '}
+            <code>A</code> archive · <code>M</code> switch to Pages · <code>T</code> settings.
+          </p>
+        )}
       </div>
     </ModalDialog>
   );

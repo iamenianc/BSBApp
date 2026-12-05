@@ -95,8 +95,12 @@ export function App() {
   const [currentChapter, setCurrentChapter] = useState(settings.lastRead.chapterNumber);
   const [targetVerse, setTargetVerse] = useState<number | null>(settings.lastRead.verseNumber);
   const [scrollNonce, setScrollNonce] = useState(1);
+  const [landingEdge, setLandingEdge] = useState<'restore' | 'start' | 'end'>('restore');
+  const [chapterEnterDir, setChapterEnterDir] = useState<1 | -1 | 0>(0);
+  const [chapterAnimNonce, setChapterAnimNonce] = useState(0);
   const [loading, setLoading] = useState(true);
   const [backStack, setBackStack] = useState<JumpReturnPoint[]>([]);
+  const navReqIdRef = useRef(0);
 
   // Native dialogs
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -196,7 +200,15 @@ export function App() {
   }, [bookContent, currentChapter]);
 
   const navigateTo = useCallback(
-    async (bookId: number, chapter: number, verse?: number, pushReturn = true) => {
+    async (
+      bookId: number,
+      chapter: number,
+      verse?: number,
+      pushReturn = true,
+      edge: 'start' | 'end' = 'start',
+      animDir: 1 | -1 | 0 = 0,
+    ) => {
+      const reqId = ++navReqIdRef.current;
       const bookChanged = bookContent != null && bookContent.book.id !== bookId;
       if (pushReturn && bookContent && (bookChanged || currentChapter !== chapter)) {
         const pt: JumpReturnPoint = {
@@ -214,6 +226,8 @@ export function App() {
 
       const loaded =
         bookContent?.book.id === bookId ? bookContent : await bibleRepo.getBookContent(bookId);
+      if (reqId !== navReqIdRef.current) return;
+
       const clampedCh = Math.max(1, Math.min(chapter, loaded.book.chapterCount));
       let resolvedVerse = verse ?? null;
 
@@ -227,10 +241,33 @@ export function App() {
         }
       }
 
-      if (bookChanged) {
-        stageRef.current?.triggerBookRipple();
+      let dir: 1 | -1 | 0 = animDir;
+      if (dir === 0 && bookContent) {
+        if (bookChanged) {
+          const curIdx = books.findIndex((b) => b.id === bookContent.book.id);
+          const nextIdx = books.findIndex((b) => b.id === bookId);
+          if (curIdx >= 0 && nextIdx >= 0 && curIdx !== nextIdx) {
+            dir = nextIdx > curIdx ? 1 : -1;
+          } else {
+            dir = bookId > bookContent.book.id ? 1 : -1;
+          }
+        } else if (clampedCh !== currentChapter) {
+          dir = clampedCh > currentChapter ? 1 : -1;
+        }
       }
 
+      if (bookChanged || (bookContent != null && currentChapter !== clampedCh && animDir === 0)) {
+        stageRef.current?.triggerBookRipple();
+      }
+      if (dir !== 0) {
+        stageRef.current?.triggerPageSweep(dir);
+      }
+
+      setLandingEdge(resolvedVerse && resolvedVerse > 1 ? 'start' : edge);
+      setChapterEnterDir(dir);
+      if (dir !== 0) {
+        setChapterAnimNonce((n) => n + 1);
+      }
       setBookContent(loaded);
       setCurrentChapter(clampedCh);
       setTargetVerse(resolvedVerse);
@@ -249,27 +286,37 @@ export function App() {
         },
       }));
     },
-    [bookContent, currentChapter, activeSelection, recordVisit, updateSettings],
+    [bookContent, books, currentChapter, activeSelection, recordVisit, updateSettings],
+  );
+
+  const curBookIdx = bookContent ? books.findIndex((b) => b.id === bookContent.book.id) : -1;
+  const hasPrevChapter = Boolean(
+    bookContent && (currentChapter > 1 || curBookIdx > 0),
+  );
+  const hasNextChapter = Boolean(
+    bookContent &&
+      (currentChapter < bookContent.book.chapterCount ||
+        (curBookIdx >= 0 && curBookIdx + 1 < books.length)),
   );
 
   const stepChapter = useCallback(
-    (delta: number) => {
+    (delta: 1 | -1, edge?: 'start' | 'end') => {
       if (!bookContent) return;
-      stageRef.current?.triggerPageSweep(delta > 0 ? 1 : -1);
+      const targetEdge = edge ?? (delta < 0 && settings.readingMode === 'PAGINATED' ? 'end' : 'start');
       const nextCh = currentChapter + delta;
       if (nextCh >= 1 && nextCh <= bookContent.book.chapterCount) {
-        navigateTo(bookContent.book.id, nextCh, 1, false);
+        navigateTo(bookContent.book.id, nextCh, undefined, false, targetEdge, delta);
         return;
       }
       const idx = books.findIndex((b) => b.id === bookContent.book.id);
       if (delta > 0 && idx >= 0 && idx + 1 < books.length) {
-        navigateTo(books[idx + 1].id, 1, 1, false);
+        navigateTo(books[idx + 1].id, 1, undefined, false, 'start', 1);
       } else if (delta < 0 && idx > 0) {
         const prev = books[idx - 1];
-        navigateTo(prev.id, prev.chapterCount, 1, false);
+        navigateTo(prev.id, prev.chapterCount, undefined, false, targetEdge, -1);
       }
     },
-    [bookContent, currentChapter, books, navigateTo],
+    [bookContent, currentChapter, books, settings.readingMode, navigateTo],
   );
 
   const handlePersistPosition = useCallback(
@@ -327,10 +374,10 @@ export function App() {
         setArchiveOpen(true);
       } else if (k === '[') {
         e.preventDefault();
-        stepChapter(-1);
+        stepChapter(-1, 'start');
       } else if (k === ']') {
         e.preventDefault();
-        stepChapter(1);
+        stepChapter(1, 'start');
       } else if (k === '+' || k === '=') {
         e.preventDefault();
         handleStepFontSize(settings.fontSizeSp + 1);
@@ -493,6 +540,7 @@ export function App() {
         palette={palette}
         atmosphereEnabled={settings.ambientAtmosphere}
         animationsEnabled={settings.pageTurnAnimations}
+        parallaxEnabled={settings.parallaxEnabled}
         stageRef={stageRef}
       />
 
@@ -591,6 +639,11 @@ export function App() {
             chapterNumber={currentChapter}
             targetVerse={targetVerse}
             scrollNonce={scrollNonce}
+            landingEdge={landingEdge}
+            chapterEnterDir={chapterEnterDir}
+            chapterAnimNonce={chapterAnimNonce}
+            hasPrevChapter={hasPrevChapter}
+            hasNextChapter={hasNextChapter}
             initialPageIndex={settings.lastRead.spreadIndex ?? 0}
             initialScrollRatio={settings.lastRead.scrollRatio ?? 0}
             settings={settings}

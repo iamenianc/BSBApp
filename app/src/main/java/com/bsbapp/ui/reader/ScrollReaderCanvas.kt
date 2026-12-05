@@ -1,12 +1,6 @@
 package com.bsbapp.ui.reader
 
-import androidx.compose.animation.core.AnimationState
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDecay
-import androidx.compose.animation.core.animateTo
-import androidx.compose.animation.core.calculateTargetValue
-import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.FlingBehavior
@@ -34,6 +28,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -51,6 +47,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,7 +68,10 @@ import com.bsbapp.ui.theme.LocalBsbPalette
 import com.bsbapp.ui.theme.LocalInstantCutMotion
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
 private sealed interface ScrollStreamItem {
@@ -105,12 +105,12 @@ private sealed interface ScrollStreamItem {
 private const val SCROLL_TOP_SENTINEL_COUNT = 1
 
 /**
- * Smooth, gradually decelerating fling behavior for [ScrollReaderCanvas]:
- * - Uses exponential decay with gentle paper-like friction so flings gradually slow down
- *   without abrupt stops.
- * - Detects upcoming chapter and book boundaries in the viewport and smoothly decelerates
- *   to a complete stop at the boundary, requiring fresh user input to continue into the
- *   next chapter or book.
+ * Smooth, continuous fling behavior for [ScrollReaderCanvas]:
+ * - Uses exponential decay with gentle paper-like friction (`0.72f`) during normal reading.
+ * - Never halts or clamps at chapter or book breaks, keeping vertical scrolling truly continuous.
+ * - Applies stronger deceleration (`2.1f` friction) while passing through a chapter-end zone
+ *   so gentle flings settle naturally near the end of a chapter while firmer flings smoothly
+ *   shed momentum across the break and continue into the next chapter.
  */
 private class BoundaryDampedFlingBehavior(
     private val listState: LazyListState,
@@ -119,88 +119,223 @@ private class BoundaryDampedFlingBehavior(
     private val bottomStopMarginPx: Float,
 ) : FlingBehavior {
 
-    private val decaySpec = exponentialDecay<Float>(
-        frictionMultiplier = 0.72f,
-        absVelocityThreshold = 0.5f,
+    private companion object {
+        const val NORMAL_FRICTION = 0.72f
+        const val CHAPTER_END_FRICTION = 2.1f
+        // Matches Compose FloatExponentialDecaySpec internal exponential rate scale (-4.2 * frictionMultiplier).
+        const val DECAY_RATE_SCALE = 4.2f
+        const val K_NORMAL = DECAY_RATE_SCALE * NORMAL_FRICTION
+        const val K_CHAPTER_END = DECAY_RATE_SCALE * CHAPTER_END_FRICTION
+        const val ABS_VELOCITY_THRESHOLD = 0.5f
+        const val MIN_FLING_VELOCITY = 15f
+    }
+
+    private data class ZoneWindow(
+        val key: Any,
+        val zStart: Float,
+        val zEnd: Float,
     )
-    private val boundaryEasing = CubicBezierEasing(0.16f, 0.84f, 0.30f, 1.0f)
+
+    private data class StepResult(
+        val stepDist: Float,
+        val nextSpeed: Float,
+        val dampedKeys: List<Any>,
+    )
+
+    private fun resolveZoneBounds(
+        layoutInfo: LazyListLayoutInfo,
+        direction: Float,
+    ): Pair<Float, Float>? {
+        val vpHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat()
+        val zonePx = minOf(bottomStopMarginPx, vpHeight * 0.35f)
+        if (zonePx <= 0f) return null
+        val zoneTopY: Float
+        val zoneBottomY: Float
+        if (direction > 0f) {
+            zoneBottomY = layoutInfo.viewportEndOffset.toFloat()
+            zoneTopY = (zoneBottomY - zonePx).coerceAtLeast(boundarySlopPx)
+        } else {
+            zoneTopY = 0f
+            zoneBottomY = minOf(zonePx, (layoutInfo.viewportEndOffset - boundarySlopPx).coerceAtLeast(0f))
+        }
+        return if (zoneBottomY > zoneTopY) zoneTopY to zoneBottomY else null
+    }
+
+    private fun toZoneWindow(
+        item: LazyListItemInfo,
+        zoneTopY: Float,
+        zoneBottomY: Float,
+        direction: Float,
+    ): ZoneWindow {
+        val offset = item.offset.toFloat()
+        return if (direction > 0f) {
+            ZoneWindow(
+                key = item.key,
+                zStart = offset - zoneBottomY,
+                zEnd = offset - zoneTopY,
+            )
+        } else {
+            ZoneWindow(
+                key = item.key,
+                zStart = zoneTopY - offset,
+                zEnd = zoneBottomY - offset,
+            )
+        }
+    }
+
+    private fun decayStep(v: Float, k: Float, duration: Float): Pair<Float, Float> {
+        if (duration <= 0f || v <= 0f) return 0f to v
+        val factor = exp(-k * duration)
+        val dist = (v / k) * (1f - factor)
+        val nextV = v * factor
+        return dist to nextV
+    }
+
+    private fun timeToTravel(v: Float, k: Float, targetDist: Float): Float? {
+        if (targetDist <= 0f) return 0f
+        if (v <= 0f) return null
+        val ratio = (k * targetDist) / v
+        if (ratio >= 1f) return null
+        return -ln((1f - ratio).coerceAtLeast(1e-6f)) / k
+    }
+
+    private fun computeStep(
+        speed: Float,
+        dt: Float,
+        windows: List<ZoneWindow>,
+    ): StepResult {
+        val activeWindows = windows.filter { it.zStart <= 0f && it.zEnd > 0f }
+        val activeExitDist = activeWindows.maxOfOrNull { it.zEnd }
+
+        if (activeExitDist != null) {
+            val activeKeys = activeWindows.map { it.key }
+            val (dFull, vFull) = decayStep(speed, K_CHAPTER_END, dt)
+            if (dFull <= activeExitDist) {
+                return StepResult(dFull, vFull, activeKeys)
+            }
+            val tExit = timeToTravel(speed, K_CHAPTER_END, activeExitDist)
+            if (tExit == null || tExit >= dt) {
+                return StepResult(dFull, vFull, activeKeys)
+            }
+            val vExit = (speed - K_CHAPTER_END * activeExitDist).coerceAtLeast(0f)
+            val dtRem = (dt - tExit).coerceAtLeast(0f)
+            val (dExtra, vFinal) = decayStep(vExit, K_NORMAL, dtRem)
+            return StepResult(activeExitDist + dExtra, vFinal, activeKeys)
+        }
+
+        val nextWindow = windows
+            .filter { it.zStart > 0f && it.zEnd > it.zStart }
+            .minByOrNull { it.zStart }
+
+        val (dFull, vFull) = decayStep(speed, K_NORMAL, dt)
+        if (nextWindow == null || dFull <= nextWindow.zStart) {
+            return StepResult(dFull, vFull, emptyList())
+        }
+
+        val tEnter = timeToTravel(speed, K_NORMAL, nextWindow.zStart)
+        if (tEnter == null || tEnter >= dt) {
+            return StepResult(dFull, vFull, emptyList())
+        }
+        val dampedKeys = windows
+            .filter { it.zStart >= nextWindow.zStart && it.zStart <= nextWindow.zEnd }
+            .map { it.key }
+        val vEnter = (speed - K_NORMAL * nextWindow.zStart).coerceAtLeast(0f)
+        val dtInZone = (dt - tEnter).coerceAtLeast(0f)
+        val zoneSpan = (nextWindow.zEnd - nextWindow.zStart).coerceAtLeast(0f)
+        val (dInZone, vAfterZone) = decayStep(vEnter, K_CHAPTER_END, dtInZone)
+        if (zoneSpan <= 0f || dInZone <= zoneSpan) {
+            return StepResult(nextWindow.zStart + dInZone, vAfterZone, dampedKeys)
+        }
+
+        val tCross = timeToTravel(vEnter, K_CHAPTER_END, zoneSpan)
+        if (tCross == null || tCross >= dtInZone) {
+            return StepResult(nextWindow.zStart + dInZone, vAfterZone, dampedKeys)
+        }
+        val vExit = (vEnter - K_CHAPTER_END * zoneSpan).coerceAtLeast(0f)
+        val dtAfter = (dtInZone - tCross).coerceAtLeast(0f)
+        val (dAfter, vFinal) = decayStep(vExit, K_NORMAL, dtAfter)
+        return StepResult(nextWindow.zStart + zoneSpan + dAfter, vFinal, dampedKeys)
+    }
 
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
-        if (abs(initialVelocity) < 15f) return initialVelocity
+        if (abs(initialVelocity) < MIN_FLING_VELOCITY) return initialVelocity
+        val durationScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        if (durationScale <= 0f) return 0f
 
         val direction = if (initialVelocity > 0f) 1f else -1f
-        var velocityLeft = initialVelocity
-        var lastValue = 0f
-        var boundaryTargetOffsetPx: Float? = null
+        var speed = abs(initialVelocity)
+        val clearedBoundaries = HashSet<Any>()
 
-        AnimationState(
-            initialValue = 0f,
-            initialVelocity = initialVelocity,
-        ).animateDecay(decaySpec) {
-            val delta = value - lastValue
-            val consumed = scrollBy(delta)
-            lastValue = value
-            velocityLeft = velocity
-
-            if (abs(delta - consumed) > 0.5f) {
-                cancelAnimation()
-                return@animateDecay
+        val initialLayout = listState.layoutInfo
+        resolveZoneBounds(initialLayout, direction)?.let { (zoneTopY, zoneBottomY) ->
+            for (item in initialLayout.visibleItemsInfo) {
+                if (!isBoundaryItem(item.index)) continue
+                val w = toZoneWindow(item, zoneTopY, zoneBottomY, direction)
+                if (w.zEnd <= 0f) {
+                    clearedBoundaries.add(w.key)
+                }
             }
+        }
 
-            // Check if a chapter or book boundary is ahead in the fling direction
-            // and would be overshot by the remaining momentum.
+        var lastFrameNanos = withFrameNanos { it }
+
+        while (speed >= ABS_VELOCITY_THRESHOLD) {
+            val frameNanos = withFrameNanos { it }
+            if (frameNanos <= lastFrameNanos) continue
+            val dt = (((frameNanos - lastFrameNanos) / 1_000_000_000f) * durationScale).coerceAtMost(0.05f)
+            lastFrameNanos = frameNanos
+
             val layoutInfo = listState.layoutInfo
-            val visItems = layoutInfo.visibleItemsInfo
-            val upcomingOffset = if (direction > 0f) {
-                // Stop when the end of the chapter (just before the boundary item) appears at the bottom.
-                val stopY = (layoutInfo.viewportEndOffset - bottomStopMarginPx)
-                    .coerceAtLeast(boundarySlopPx)
-                visItems
-                    .filter { isBoundaryItem(it.index) && it.offset > stopY + 4f }
-                    .minByOrNull { it.offset }
-                    ?.let { (it.offset - stopY).coerceAtLeast(0f) }
+            val bounds = resolveZoneBounds(layoutInfo, direction)
+            val windows = if (bounds != null) {
+                val (zoneTopY, zoneBottomY) = bounds
+                val zoneWidth = zoneBottomY - zoneTopY
+                val list = ArrayList<ZoneWindow>()
+                for (item in layoutInfo.visibleItemsInfo) {
+                    if (!isBoundaryItem(item.index)) continue
+                    val w = toZoneWindow(item, zoneTopY, zoneBottomY, direction)
+                    if (w.zEnd <= 0f) {
+                        if (w.key !in clearedBoundaries) {
+                            speed = (speed - (K_CHAPTER_END - K_NORMAL) * zoneWidth).coerceAtLeast(0f)
+                            clearedBoundaries.add(w.key)
+                        }
+                    } else {
+                        list.add(w)
+                    }
+                }
+                list
             } else {
-                visItems
-                    .filter { isBoundaryItem(it.index) && it.offset < -boundarySlopPx }
-                    .maxByOrNull { it.offset }
-                    ?.offset?.toFloat()
+                emptyList()
             }
 
-            if (upcomingOffset != null) {
-                val projectedRemaining = decaySpec.calculateTargetValue(0f, velocity)
-                val willOvershoot = if (direction > 0f) {
-                    projectedRemaining >= upcomingOffset * 0.92f
-                } else {
-                    projectedRemaining <= upcomingOffset * 0.92f
+            if (speed < ABS_VELOCITY_THRESHOLD) break
+
+            val (stepDist, nextSpeed, dampedKeys) = computeStep(speed, dt, windows)
+            val requestedDelta = direction * stepDist
+            val consumed = scrollBy(requestedDelta)
+            speed = nextSpeed
+
+            if (dampedKeys.isNotEmpty()) {
+                val postLayout = listState.layoutInfo
+                resolveZoneBounds(postLayout, direction)?.let { (zoneTopY, zoneBottomY) ->
+                    val dampedSet = dampedKeys.toHashSet()
+                    for (item in postLayout.visibleItemsInfo) {
+                        if (item.key in dampedSet && isBoundaryItem(item.index)) {
+                            val w = toZoneWindow(item, zoneTopY, zoneBottomY, direction)
+                            if (w.zEnd <= 0f) {
+                                clearedBoundaries.add(w.key)
+                            }
+                        }
+                    }
                 }
-                if (willOvershoot) {
-                    boundaryTargetOffsetPx = upcomingOffset
-                    cancelAnimation()
-                }
+            }
+
+            if (abs(requestedDelta - consumed) > 0.5f) {
+                return direction * speed
             }
         }
 
-        // Smoothly decelerate to a complete stop right at the chapter/book boundary.
-        val stopDist = boundaryTargetOffsetPx
-        if (stopDist != null && abs(stopDist) > 1f) {
-            val speed = abs(velocityLeft).coerceAtLeast(180f)
-            val durationMs = ((abs(stopDist) / speed) * 1450f).roundToInt().coerceIn(180, 480)
-            var prev = 0f
-            AnimationState(initialValue = 0f).animateTo(
-                targetValue = stopDist,
-                animationSpec = tween(durationMillis = durationMs, easing = boundaryEasing),
-            ) {
-                val step = value - prev
-                val consumed = scrollBy(step)
-                prev = value
-                if (abs(step - consumed) > 0.5f) {
-                    cancelAnimation()
-                }
-            }
-            return 0f
-        }
-
-        return velocityLeft
+        return direction * speed
     }
 }
 
