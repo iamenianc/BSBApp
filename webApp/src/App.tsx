@@ -131,15 +131,16 @@ export function App() {
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<UndoAction | null>(null);
+  const [toastPaused, setToastPaused] = useState(false);
 
   useEffect(() => {
-    if (!toast && !pendingUndo) return;
+    if ((!toast && !pendingUndo) || toastPaused) return;
     const t = window.setTimeout(() => {
       setToast(null);
       setPendingUndo(null);
     }, 3600);
     return () => window.clearTimeout(t);
-  }, [toast, pendingUndo]);
+  }, [toast, pendingUndo, toastPaused]);
 
   const handleStepFontSize = useCallback(
     (nextSize: number) => {
@@ -512,8 +513,10 @@ export function App() {
         return;
       }
 
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.isComposing) return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
       if (pickerOpen || searchOpen || archiveOpen || settingsOpen) return;
 
       const k = e.key;
@@ -555,19 +558,29 @@ export function App() {
         e.preventDefault();
         handleStepFontSize(19);
       } else if (
-        k === 'ArrowRight' ||
-        (settings.readingMode === 'PAGINATED' && (k === 'PageDown' || (k === ' ' && !e.shiftKey)))
+        settings.readingMode === 'PAGINATED' &&
+        (k === 'ArrowRight' ||
+          k === 'PageDown' ||
+          (k === ' ' &&
+            !e.shiftKey &&
+            tag !== 'BUTTON' &&
+            tag !== 'A' &&
+            targetEl?.getAttribute('role') !== 'tab'))
       ) {
         e.preventDefault();
-        if (settings.readingMode === 'PAGINATED') readerNavRef.current?.nextPage();
-        else stepChapter(1);
+        readerNavRef.current?.nextPage();
       } else if (
-        k === 'ArrowLeft' ||
-        (settings.readingMode === 'PAGINATED' && (k === 'PageUp' || (k === ' ' && e.shiftKey)))
+        settings.readingMode === 'PAGINATED' &&
+        (k === 'ArrowLeft' ||
+          k === 'PageUp' ||
+          (k === ' ' &&
+            e.shiftKey &&
+            tag !== 'BUTTON' &&
+            tag !== 'A' &&
+            targetEl?.getAttribute('role') !== 'tab'))
       ) {
         e.preventDefault();
-        if (settings.readingMode === 'PAGINATED') readerNavRef.current?.prevPage();
-        else stepChapter(-1);
+        readerNavRef.current?.prevPage();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -717,6 +730,10 @@ export function App() {
         stageRef={stageRef}
       />
 
+      <a href="#main-content" className="skip-link visually-hidden">
+        Skip to content
+      </a>
+
       {/* Minimal Architectural Header */}
       <header className="top-bar">
         <div className="top-bar__left">
@@ -792,6 +809,7 @@ export function App() {
           <div className="segmented-group" role="group" aria-label="Reading mode">
             <button
               type="button"
+              aria-pressed={settings.readingMode === 'PAGINATED'}
               className={`editorial-btn editorial-btn--compact ${settings.readingMode === 'PAGINATED' ? 'is-active' : ''}`}
               onClick={() => updateSettings((s) => ({ ...s, readingMode: 'PAGINATED' }))}
               title="Paginated Pages (M)"
@@ -801,6 +819,7 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-pressed={settings.readingMode === 'SCROLL'}
               className={`editorial-btn editorial-btn--compact ${settings.readingMode === 'SCROLL' ? 'is-active' : ''}`}
               onClick={() => updateSettings((s) => ({ ...s, readingMode: 'SCROLL' }))}
               title="Continuous Scroll (M)"
@@ -843,7 +862,7 @@ export function App() {
       </header>
 
       {/* Main Crisp Editorial Reading Workspace */}
-      <main className="stage-main">
+      <main id="main-content" className="stage-main" tabIndex={-1}>
         {loading && <div className="loading-banner">Opening Berean Standard Bible…</div>}
 
         {!loading && bookContent && (
@@ -1012,7 +1031,15 @@ export function App() {
 
       {/* Toast & Undo Notification */}
       {(pendingUndo || toast) && (
-        <div className="toast-bar" role="status" aria-live="polite">
+        <div
+          className="toast-bar"
+          role="status"
+          aria-live="polite"
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          onFocus={() => setToastPaused(true)}
+          onBlur={() => setToastPaused(false)}
+        >
           <span>{pendingUndo ? pendingUndo.label : toast}</span>
           {pendingUndo && (
             <button

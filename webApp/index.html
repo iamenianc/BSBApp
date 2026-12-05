@@ -18,21 +18,23 @@
           var darkSys = window.matchMedia('(prefers-color-scheme: dark)').matches;
           var theme = s.followSystemTheme ? (darkSys ? s.preferredDarkTheme : s.preferredLightTheme) : s.theme;
           var map = {
-            WARM_CREAM: ['#E6DDD0', '#F6F1E6', 'light'],
-            MUTED_STONE: ['#D9D5CB', '#EBE8E0', 'light'],
-            SAGE_GREEN: ['#D3DDD0', '#E6ECE4', 'light'],
-            SOFT_CHARCOAL: ['#121110', '#1C1B19', 'dark'],
-            DARK_BLUE: ['#0B1017', '#131A24', 'dark'],
-            AMOLED_DARK: ['#000000', '#050505', 'dark'],
-            HIGH_CONTRAST_LIGHT: ['#E8E4DA', '#FAF8F3', 'light'],
-            HIGH_CONTRAST_DARK: ['#000000', '#0A0A0A', 'dark']
+            WARM_CREAM: ['#E6DDD0', '#F6F1E6', '#231F1A', '#EDE6D6', 'light'],
+            MUTED_STONE: ['#D9D5CB', '#EBE8E0', '#242320', '#E2DFD5', 'light'],
+            SAGE_GREEN: ['#D3DDD0', '#E6ECE4', '#1E2920', '#DCE4D9', 'light'],
+            SOFT_CHARCOAL: ['#121110', '#1C1B19', '#E6E0D6', '#252320', 'dark'],
+            DARK_BLUE: ['#0B1017', '#131A24', '#DCE4F0', '#1A2331', 'dark'],
+            AMOLED_DARK: ['#000000', '#050505', '#E8E6E0', '#111111', 'dark'],
+            HIGH_CONTRAST_LIGHT: ['#E8E4DA', '#FAF8F3', '#000000', '#EFECE3', 'light'],
+            HIGH_CONTRAST_DARK: ['#000000', '#0A0A0A', '#FFFFFF', '#161616', 'dark']
           };
           var entry = map[theme];
           if (entry) {
             var r = document.documentElement;
-            r.style.colorScheme = entry[2];
+            r.style.colorScheme = entry[4];
             r.style.setProperty('--bsb-desk', entry[0]);
             r.style.setProperty('--bsb-paper', entry[1]);
+            r.style.setProperty('--bsb-ink', entry[2]);
+            r.style.setProperty('--bsb-surface', entry[3]);
             var m = document.querySelector('meta[name="theme-color"]');
             if (m) m.setAttribute('content', entry[1]);
           }

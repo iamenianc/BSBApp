@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { bibleRepo } from '../data/bibleRepository';
 import type {
   ArchiveTab,
@@ -43,13 +43,17 @@ interface ModalDialogProps {
 
 export function ModalDialog({ open, title, onClose, wide, children }: ModalDialogProps) {
   const ref = useRef<HTMLDialogElement | null>(null);
-  const titleId = useMemo(() => `dlg-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, [title]);
+  const titleId = useId();
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (open && !el.open) {
       el.showModal();
+      const autoTarget = el.querySelector<HTMLElement>('[data-autofocus], [autofocus]');
+      if (autoTarget) {
+        requestAnimationFrame(() => autoTarget.focus());
+      }
     } else if (!open && el.open) {
       el.close();
     }
@@ -262,6 +266,8 @@ export function BooksDialog({
           <input
             type="search"
             className="editorial-input"
+            aria-label="Quick jump to Bible reference"
+            data-autofocus="true"
             autoFocus
             placeholder="Quick jump (e.g. 1co 13 4, ps 23, jn 3:16)…"
             value={jumpQuery}
@@ -287,6 +293,7 @@ export function BooksDialog({
                 <button
                   key={key}
                   type="button"
+                  aria-pressed={tanakhFilter === key}
                   className={`editorial-btn editorial-btn--compact ${tanakhFilter === key ? 'is-active' : ''}`}
                   onClick={() => setTanakhFilter(key)}
                 >
@@ -300,6 +307,7 @@ export function BooksDialog({
                 <button
                   key={t}
                   type="button"
+                  aria-pressed={filterTestament === t}
                   className={`editorial-btn editorial-btn--compact ${filterTestament === t ? 'is-active' : ''}`}
                   onClick={() => onChangeFilterTestament(t)}
                 >
@@ -311,6 +319,7 @@ export function BooksDialog({
 
           <button
             type="button"
+            aria-pressed={twoColBooks}
             className={`editorial-btn editorial-btn--compact ${twoColBooks ? 'is-active' : ''}`}
             onClick={() => setTwoColBooks((v) => !v)}
             title="Toggle List or 2-Column Book Grid"
@@ -320,6 +329,7 @@ export function BooksDialog({
 
           <button
             type="button"
+            aria-pressed={canonOrder === 'TANAKH'}
             className="editorial-btn editorial-btn--compact"
             title={
               canonOrder === 'PROTESTANT'
@@ -599,6 +609,8 @@ export function SearchDialog({
         <input
           type="search"
           className="editorial-input"
+          aria-label="Search scripture"
+          data-autofocus="true"
           autoFocus
           placeholder={
             scope === 'CURRENT_BOOK'
@@ -625,6 +637,7 @@ export function SearchDialog({
               <button
                 key={key}
                 type="button"
+                aria-pressed={scope === key}
                 className={`editorial-btn editorial-btn--compact ${scope === key ? 'is-active' : ''}`}
                 onClick={() => onChangeScope(key)}
               >
@@ -635,6 +648,7 @@ export function SearchDialog({
 
           <button
             type="button"
+            aria-pressed={caseSensitiveLord}
             className={`editorial-btn editorial-btn--compact ${caseSensitiveLord ? 'is-active' : ''}`}
             onClick={() => setCaseSensitiveLord((v) => !v)}
             title="Match uppercase LORD (YHWH) vs Lord"
@@ -737,7 +751,22 @@ export function ArchiveDialog({
 
   return (
     <ModalDialog open={open} title="Study Archive" onClose={onClose} wide>
-      <div className="segmented-group archive-tabs" role="tablist">
+      <div
+        className="segmented-group archive-tabs"
+        role="tablist"
+        aria-label="Study archive sections"
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+          const order: ArchiveTab[] = ['HIGHLIGHTS', 'NOTES', 'BOOKMARKS', 'HISTORY'];
+          const idx = order.indexOf(tab);
+          const next =
+            order[(idx + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length];
+          e.preventDefault();
+          onChangeTab(next);
+          const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+          btns[order.indexOf(next)]?.focus();
+        }}
+      >
         {(
           [
             ['HIGHLIGHTS', `Highlights (${archive.highlights.length})`],
@@ -750,6 +779,7 @@ export function ArchiveDialog({
             key={key}
             type="button"
             role="tab"
+            tabIndex={tab === key ? 0 : -1}
             aria-selected={tab === key}
             className={`editorial-btn editorial-btn--compact ${tab === key ? 'is-active' : ''}`}
             onClick={() => onChangeTab(key)}
@@ -909,7 +939,22 @@ export function DisplaySettingsDialog({
 
   return (
     <ModalDialog open={open} title="Display & Typography" onClose={onClose} wide>
-      <div className="display-sheet-tabs" role="tablist" aria-label="Display settings sections">
+      <div
+        className="display-sheet-tabs"
+        role="tablist"
+        aria-label="Display settings sections"
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+          const order = ['TYPE', 'PAPER', 'READING'] as const;
+          const idx = order.indexOf(activeTab);
+          const next =
+            order[(idx + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length];
+          e.preventDefault();
+          setActiveTab(next);
+          const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+          btns[order.indexOf(next)]?.focus();
+        }}
+      >
         {(
           [
             ['TYPE', 'Type'],
@@ -921,6 +966,7 @@ export function DisplaySettingsDialog({
             key={tabKey}
             type="button"
             role="tab"
+            tabIndex={activeTab === tabKey ? 0 : -1}
             aria-selected={activeTab === tabKey}
             className={`display-sheet-tab ${activeTab === tabKey ? 'is-active' : ''}`}
             onClick={() => setActiveTab(tabKey)}

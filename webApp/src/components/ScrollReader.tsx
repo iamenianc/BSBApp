@@ -1378,8 +1378,16 @@ export function ScrollReader({
             {settings.showVerseNumbers && !suppressDropV1 && (
               <sup className="verse-num">{seg.verseNumber}</sup>
             )}
-            {isBookmarked && <span className="verse-dot verse-dot--bookmark" title="Bookmarked" />}
-            {hasNote && <span className="verse-dot verse-dot--note" title="Has margin note" />}
+            {isBookmarked && (
+              <span className="verse-dot verse-dot--bookmark" title="Bookmarked">
+                <span className="visually-hidden">Bookmarked</span>
+              </span>
+            )}
+            {hasNote && (
+              <span className="verse-dot verse-dot--note" title="Has margin note">
+                <span className="visually-hidden">Has margin note</span>
+              </span>
+            )}
           </span>,
         );
       } else if (isStartOfVerse) {
@@ -2288,6 +2296,7 @@ export function ScrollReader({
             <div className="note-editor">
               <textarea
                 className="editorial-textarea"
+                aria-label={`Margin note for ${activeSelection.referenceLabel}`}
                 rows={3}
                 placeholder={`Margin note for ${activeSelection.referenceLabel}…`}
                 value={noteDraft}
