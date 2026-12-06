@@ -4,9 +4,9 @@ An offline Android Bible reading app.
 
 ## Overview
 
-- **Platforms:** Android (`app/`) and Web (`webApp/`)
+- **Platform:** Android (`app/`) — the companion web reader lives in [BSBWeb](https://github.com/iamenianc/BSBWeb)
 - **Mode:** Offline-first (uses bundled scripture data, including `bsb_usx.zip`)
-- **Distribution:** Android APK deployed via Google Drive; Web App deployed to GitHub Pages (`https://iamenianc.github.io/BSBApp/`)
+- **Distribution:** Android APK deployed via Google Drive
 
 ## Tech Stack
 
@@ -23,7 +23,6 @@ See [docs/tech-stack.md](docs/tech-stack.md) for the full architecture, data pip
 - `bsb_usx.zip` — USX 3.1 source data for the Berean Standard Bible (BSB)
 - `tools/` — `build_bible_db.py` (USX → `assets/bsb.db.gzip` compiler) and `verify_bible_db.py` (integrity & FTS5 suite)
 - `app/` — Android app source (`com.bsbapp`), bundled `assets/bsb.db.gzip`, fonts/OFL licenses, and unit/instrumented tests
-- `webApp/` — Web app source (React, TypeScript, Vite, Three.js), deployed to GitHub Pages (`https://iamenianc.github.io/BSBApp/`)
 - `docs/tech-stack.md` — Implemented tech stack, storage architecture, and project layout
 - `docs/usx-reference/` — Official USX 3.1 format reference documentation and RELAX NG schemas
 
@@ -33,8 +32,3 @@ See [docs/tech-stack.md](docs/tech-stack.md) for the full architecture, data pip
 - **Deploy folder:** `G:\My Drive\myApps`
 
 Run `./gradlew deployReleaseApk` to build the release APK (`assembleRelease`) and copy it to `G:\My Drive\myApps\BSBApp.apk` for distribution and installation on Android devices.
-
-### Web App
-- **Deploy URL:** `https://iamenianc.github.io/BSBApp/`
-
-Pushing changes under `webApp/` to `main` (or triggering `.github/workflows/deploy-web.yml` manually) builds `webApp/dist` (`npm run build`) and deploys it to GitHub Pages (`https://iamenianc.github.io/BSBApp/`).

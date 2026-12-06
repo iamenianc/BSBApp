@@ -49,10 +49,6 @@ keystore.properties
 *.hprof
 .kotlin/
 
-# Web app
-webApp/node_modules/
-webApp/dist/
-
 # OS-specific files
 Thumbs.db
 Desktop.ini

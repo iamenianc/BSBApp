@@ -1,1 +1,0 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/components/icons.tsx","./src/components/overlaypanels.tsx","./src/components/scrollreader.tsx","./src/data/biblerepository.ts","./src/data/models.ts","./src/data/userstore.ts","./src/data/wordanchor.ts","./src/theme/palettes.ts","./src/three/ambientstage.ts","./src/three/threestage.tsx"],"version":"5.9.3"}
